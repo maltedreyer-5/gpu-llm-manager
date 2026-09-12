@@ -1,0 +1,7 @@
+# Runtime dependencies of manager.py.
+# install.sh copies this file to the installation directory and installs it
+# into the virtualenv. Keep it in sync with the fallback block in install.sh.
+gradio>=6.19.0
+docker
+pyyaml
+pandas

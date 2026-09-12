@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/maltedreyer/gpu-llm-manager/security/advisories/new
+    about: Please report security issues privately, not as a public issue.
+  - name: Documentation
+    url: https://github.com/maltedreyer/gpu-llm-manager/tree/main/docs
+    about: Installation, operations manual and glossary.

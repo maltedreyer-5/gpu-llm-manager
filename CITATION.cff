@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+title: GPU LLM Manager
+message: >-
+  If you use this software in your work, please cite it using the
+  metadata from this file.
+type: software
+authors:
+  - family-names: Dreyer
+    given-names: Malte
+repository-code: "https://github.com/maltedreyer/gpu-llm-manager"
+abstract: >-
+  A single-file, web-based control panel for running LLM inference on
+  self-hosted NVIDIA GPU servers. It manages vLLM and vLLM-Omni
+  containers, MIG partitioning, a LiteLLM OpenAI-compatible gateway
+  with API keys and spend tracking, Caddy HTTPS routing, a model
+  download cache, benchmarks, energy monitoring, a static model
+  security scan, and a consistency check between configuration and
+  running containers.
+keywords:
+  - llm
+  - vllm
+  - litellm
+  - inference
+  - nvidia
+  - gpu
+  - mig
+  - gradio
+  - self-hosted
+license: MIT
+version: 1.0.0

@@ -1,0 +1,78 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format is
+based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0]
+
+Initial release.
+
+### Added
+
+- **Model management.** Deploy models as Docker containers from a HuggingFace
+  ID: GPU or MIG assignment, model type, quantisation, context length, extra
+  vLLM arguments and per-model environment variables. Live container logs,
+  custom Jinja2 chat templates and a per-model image override.
+- **Eight model types**, each with its own image and routing: chat,
+  vision-language, embedding, reranker, speech-to-text, realtime STT,
+  text-to-speech and image generation.
+- **Two-path routing.** Chat, vision and embedding go through a LiteLLM
+  gateway under `/v1/*`; rerankers, STT, TTS and image generation are routed
+  straight to their vLLM container under `/models/<name>/v1/*`, because
+  LiteLLM cannot serve `/v1/rerank` as a first-class endpoint.
+- **API key management** with three scopes: a master key, direct-route keys
+  for internal applications, and LiteLLM virtual keys with RPM limits, model
+  restrictions and spend tracking. PostgreSQL is provisioned automatically when
+  the first virtual key is created.
+- **HTTPS through Caddy** with automatic certificates via Let's Encrypt or a
+  custom ACME server, an IP allowlist for the admin area, and multi-key
+  authentication for the direct routes.
+- **MIG lifecycle management**: enable, partition and disable, with GPU-type
+  specific presets, safety checks against running containers, an overall time
+  budget on the restore path, and persistence across reboots.
+- **Replicas and load balancing.** N identical containers per model across the
+  assigned GPUs, with LiteLLM routing least-busy. Clients see a single model
+  name.
+- **Per-model vLLM version.** Each model can pin its own Docker tag, resolved
+  as `image_override` -> per-model version -> global version -> fallback
+  constant. Applying updates restarts only what actually gets a different
+  image, so a pinned model keeps running when the global version changes.
+- **LiteLLM aliases.** One model reachable under several names, each with a
+  fixed bundle of sampling parameters and `chat_template_kwargs`, generated per
+  alias and per replica.
+- **Open access mode** for firewall-protected networks: an opt-in per-model
+  route accepting any non-empty bearer token, with a kill switch that closes
+  every open route at once.
+- **Alias hostnames** for server migration, with a virtual key restricted to
+  the single target model.
+- **Consistency check.** A read-only comparison between `config.json` and the
+  running containers across six divergence types, with selective adoption of
+  the actual state into the config. The target state is computed per replica.
+- **Model security analysis.** A static scan of downloaded model repositories
+  for pickle files, `auto_map`, system commands, data exfiltration and
+  suspicious URLs, before deployment.
+- **Benchmarks** with warmup, progressive ramp-up and a sustained phase,
+  reporting TTFT and latency percentiles, token and request throughput.
+- **Energy monitoring.** Live GPU power draw, session-based tracking with token
+  throughput and efficiency in Wh per 1000 tokens, historical charts and CSV
+  export.
+- **Grafana monitoring.** Prometheus, Grafana and the NVIDIA DCGM exporter,
+  with four provisioned dashboards and a scrape config that refreshes on every
+  model start and stop.
+- **GPU calculator.** A scenario explorer that reads the real parameter count
+  from the safetensors index and shows viable TP/EP/DP/replica splits for the
+  available hardware.
+- **HuggingFace cache management** including pre-download of models without
+  occupying a GPU.
+- **Recovery after reboot.** MIG, PostgreSQL, models, LiteLLM, Caddy and
+  monitoring are restored automatically at manager startup, and on demand from
+  the status tab.
+- **Bilingual user interface**, German under `/de` and English under `/en`,
+  with language selection from `Accept-Language` and a switch in the header.
+  Translations live in `i18n/en.json` and are verified by
+  `tools/check-i18n.py`, which derives its test cases from the source via AST.
+- **`install.sh`** for Ubuntu, Debian, RHEL, Rocky, AlmaLinux, Fedora,
+  openSUSE and WSL2: checks driver, Docker, container toolkit and Python,
+  creates the virtualenv and the systemd unit, and verifies that port 7860 is
+  not reachable from outside.

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Runtime state written by the manager (host-specific, never commit)
+config.json
+config.json.backup-*
+litellm-config.yaml
+Caddyfile
+mig_config.json
+mig-config.json
+exports/
+templates/
+grafana/
+manager.pid
+
+# Secrets
+.env
+*.env
+
+# Logs and backups
+*.log
+*.bak*

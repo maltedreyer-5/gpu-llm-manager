@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste `config.json`.** It contains the master key, the database
+        password and the Grafana password. Redact any log lines containing `sk-` tokens.
+
+        For security issues please use private vulnerability reporting instead — see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Manager version
+      description: The value of `__version__` in manager.py
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      placeholder: "2x H100 80GB, driver 570.86"
+    validations:
+      required: true
+  - type: input
+    id: image
+    attributes:
+      label: vLLM image tag actually in use
+      description: "docker inspect vllm-<model> --format '{{.Config.Image}}'"
+      placeholder: "vllm/vllm-openai:v0.20.1"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: "From `journalctl -u gpu-llm-manager` and/or `docker logs vllm-<model>`. Redact secrets."
+      render: shell
+  - type: dropdown
+    id: language
+    attributes:
+      label: Which UI language were you using?
+      options:
+        - German (/de)
+        - English (/en)
+        - Not applicable

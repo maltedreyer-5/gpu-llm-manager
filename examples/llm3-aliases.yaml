@@ -1,0 +1,60 @@
+- name: llm3
+  params:
+    temperature: 0.7
+    top_p: 0.80
+    presence_penalty: 1.5
+  extra_body:
+    top_k: 20
+    min_p: 0.0
+    repetition_penalty: 1.0
+    chat_template_kwargs:
+      enable_thinking: false
+      preserve_thinking: false
+- name: llm3-low
+  params: {temperature: 1.0, top_p: 0.95, presence_penalty: 0.0}
+  extra_body:
+    top_k: 20
+    min_p: 0.0
+    repetition_penalty: 1.0
+    chat_template_kwargs: {enable_thinking: true, reasoning_effort: low, preserve_thinking: false}
+- name: llm3-med
+  params: {temperature: 1.0, top_p: 0.95, presence_penalty: 0.0}
+  extra_body:
+    top_k: 20
+    min_p: 0.0
+    repetition_penalty: 1.0
+    chat_template_kwargs: {enable_thinking: true, reasoning_effort: medium, preserve_thinking: false}
+- name: llm3-xhigh
+  params: {temperature: 1.0, top_p: 0.95, presence_penalty: 0.0}
+  extra_body:
+    top_k: 20
+    min_p: 0.0
+    repetition_penalty: 1.0
+    chat_template_kwargs: {enable_thinking: true, reasoning_effort: xhigh, preserve_thinking: false}
+- name: llm3-xhigh-keep
+  params: {temperature: 1.0, top_p: 0.95, presence_penalty: 0.0}
+  extra_body:
+    top_k: 20
+    min_p: 0.0
+    repetition_penalty: 1.0
+    chat_template_kwargs: {enable_thinking: true, reasoning_effort: xhigh, preserve_thinking: true}
+
+# ---------------------------------------------------------------------------
+# Example `litellm_aliases` definition for a 27B FP8 reasoning model.
+# Paste this into the model's "LiteLLM aliases (YAML)" field.
+#
+# Notes:
+# - `preserve_thinking` is set explicitly on EVERY alias. The model default is
+#   `true`; without an explicit value the same alias would behave differently
+#   depending on the caller.
+# - Only `low`, `medium` and `xhigh` are valid effort levels. Other values
+#   (`minimal`, `high`, `max`) make the template fail at runtime: the server
+#   starts normally and then throws an exception on EVERY request.
+# - `extra_body` is spelled out in full per alias. It is set, not deep-merged.
+# - The alias `llm3` carries the same name as the base model and replaces its
+#   base entry, so the fast path gets a bundle too.
+# - Applications set NO sampling parameters. Passing `temperature`, `top_p` or
+#   `presence_penalty` on the call overrides the bundle.
+#
+# See docs/design/litellm-aliases.md for the reasoning behind the values.
+# ---------------------------------------------------------------------------

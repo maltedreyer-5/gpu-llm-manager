@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python sources
+        run: python -m py_compile manager.py tools/check-i18n.py
+
+      - name: Check shell syntax
+        run: bash -n install.sh
+
+      - name: Validate the translation file
+        run: python -c "import json; d = json.load(open('i18n/en.json')); print(f'{len(d)} entries')"
+
+      - name: Check i18n coverage
+        run: python tools/check-i18n.py
+
+      - name: Check that no runtime state is committed
+        run: |
+          for f in config.json litellm-config.yaml Caddyfile mig_config.json; do
+            if [ -e "$f" ]; then
+              echo "::error::$f is host-specific runtime state and must not be committed"
+              exit 1
+            fi
+          done

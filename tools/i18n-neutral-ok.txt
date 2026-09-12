@@ -1,0 +1,240 @@
+GPUDiscovery
+/usr/lib/wsl/lib
+x (x GB)
+32g
+[NVLink]
+16g
+x× x
+/proc/meminfo
+MemTotal:
+Legend
+NVB
+supported
+enabled
+instances
+mig_config.json
+x:x
+GPU x: x
+GPU x: x (x GB)
+→ x
+GPU
+a100
+a30
+h100
+h200
+b100
+b200
+gb200
+x MIG x  x  (x GB)  → x
+gpu
+profile
+profile_id
+gi_id
+built-by
+gpu-llm-manager
+recipe
+vllm/vllm-openai:x-x
+FROM x
+RUN pip install --no-cache-dir x
+LABEL x=x
+"x"
+• x: x
+Dockerfile
+(untagged)
+✅ x
+• x
+label
+x=x
+tags
+size_gb
+created
+x-x
+replicas
+mig_device
+gpu_ids
+--tool-call-parser
+extra_args
+vllm-x
+not_found
+import vllm_omni,os;print(os.path.join(os.path.dirname(vllm_omni.__file__),'deploy'))
+--host
+--port
+--served-model-name
+--model
+--tensor-parallel-size
+--omni
+--deploy-config
+--chat-template
+--enable-chunked-prefill
+--enable-prefix-caching
+CUDA_VISIBLE_DEVICES
+HF_HOME
+TRANSFORMERS_CACHE
+VLLM_LOGGING_LEVEL
+HF_TOKEN
+x
+Backup: x
+litellm-db
+litellm-proxy
+caddy-proxy
+vllm/vllm-openai:x
+ghcr.io/berriai/litellm:x
+caddy:x
+vllm/vllm-omni:x
+ModelConfig
+image
+cmd
+env
+device_ids
+uses_omni
+entrypoint
+resolved_image
+container_name
+image_override: `x` → `x`
+LITELLM_MASTER_KEY
+UI_USERNAME
+UI_PASSWORD
+admin
+postgresql://litellm:x@litellm-db:5432/litellm
+global
+org.opencontainers.image.version
+model
+override
+ghcr.io/berriai/litellm-database:x
+ENV:
+vllm
+serve
+trust_remote_code
+--max-num-seqs
+--max-num-batched-tokens
+--gpu-memory-utilization
+INFO
+/root/.cache/huggingface
+/root/.cache/huggingface/hub
+deploy_config
+moss_
+config_file
+config.json.bak-2
+replicas: x → x
+templates
+x_chat_template.jinja2
+bind
+mode
+utf-8
+4000/tcp
+(HTTP Port 4000 exposed)
++ PostgreSQL
+latest
+default
+--trust-remote-code
+args
+consistency_ignore
+kind
+container
+types
+aspects
+summary
+details
+unmanaged
+8000/tcp
+MIG x
+Port x
+replace
+pullable
+models
+Tag: x
+ID: x
+bridge
+vllm_version
+image_override
+x/x.yaml
+--quantization
+--max-model-len
+token
+key
+secret
+password
+passwd
+auth
+gpus
+error
+drift
+x/x Replicas
+vllm-
+Status: x
+Image: x
+mig_device → `x`
+gpu_ids → x
+x → x (x)
+x x
+main
+Version:
+✅ x  →  x
+Version: x
+Digest: x...
+❌ x
+missing
+in sync
+pg_isready
+litellm
+❌ x: x
+— x
+__JSON_x__
+vx
+hub
+total_size_bytes
+total_size_str
+model_count
+cache_dir
+models--
+12.3 GB
+12.3 MB
+ConfigManager
+name
+duration_min
+total_energy_wh
+total_prompt_tokens
+total_generation_tokens
+total_tokens
+wh_per_1k_tokens
+avg_power_w
+token_delta_by_model
+http://x:8000/metrics
+prompt
+generation
+_power_error_logged
+GET
+%H:%M:%S
+prompt_tokens_total
+num_prompt_tokens
+generation_tokens_total
+num_generation_tokens
+completion_tokens
+params
+extra_body
+model_info
+litellm_aliases
+little
+User-Agent
+Range
+GPU-LLM-Manager/4.5
+bytes=0-7
+bytes=8-x
+config_estimate
+safetensors_index
+safetensors_header
+param_count
+config.json
+architecture
+model.safetensors.index.json
+total_bytes
+dense_bytes
+expert_bytes
+⚠️ safetensors-Index: x
+bin_index
+safetensors_index_total
+model.safetensors
+pytorch_model.bin.index.json
+dense_expert_split
+https://huggingface.co/
+Typ x

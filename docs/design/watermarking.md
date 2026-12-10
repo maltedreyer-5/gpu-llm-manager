@@ -23,12 +23,15 @@ vLLM flag, the proxy policy, the detector targets - is derived from it.
 
 | Mode | What happens | Exceptions | Enforced by |
 |------|--------------|------------|-------------|
-| `off` | Nothing is marked. | - | - |
+| `off` (default) | Nothing is marked. | - | - |
 | `strict` | Every output is marked. | None. | vLLM (`enforce: true`) |
-| `managed` | Every output is marked. | Aliases with `watermark: false`, for keys that list the alias by name. | LiteLLM policy callback |
+| `managed` | Output is marked. | Requests with temperature 0, and aliases with `watermark: false` for keys that list the alias by name. | LiteLLM policy callback |
 
-There is no global switch and no second place where marking is configured.
-The feature is in use as soon as one model is not `off`. The Marking tab shows
+Marking is optional and must not dominate operation. `off` is the default, a
+model that should not be marked needs no configuration at all, and as long as
+no model is marked nothing is active: no policy is loaded into LiteLLM, no
+files are written, no container is started. There is no global switch and no
+second place where marking is configured. The Marking tab shows
 one row per public name (the model and each alias) with the effective result
 and who can use it, so the table and the behaviour cannot drift apart.
 
@@ -75,16 +78,20 @@ A marked model does not start on an image older than vLLM 0.34, the first
 release with `enforce`. With an image override or a tag that is not a version
 number the check cannot decide and warns instead.
 
-### Sampling guard
+### Sampling guard (strict only)
 
 Greedy decoding cannot carry this kind of watermark, and `enforce` does not
-change that: temperature 0, `top_k` 1 and beam search stay unmarked. The policy
-callback therefore raises a client temperature below the configured floor
-(default 0.3), and drops `top_k: 1` and beam search. Other sampling parameters
-are left alone, so applications keep control over their output.
+change that: temperature 0, `top_k` 1 and beam search stay unmarked. Strict
+mode promises that every output is marked, so for strict models the policy
+callback raises a client temperature below the configured floor (default 0.3)
+and drops `top_k: 1` and beam search. Other sampling parameters are left
+alone. Aliases or `litellm_extra` bundles with temperature 0 are rejected for
+a strict model when saving.
 
-Bundles that would disable the watermark from the server side - an alias or
-`litellm_extra` with temperature 0 - are rejected when saving.
+Managed mode deliberately does none of this. Deterministic requests are a
+legitimate need - evaluation, extraction, agent steps - and a managed model
+serves them unchanged. Such output is not marked; vLLM counts it as `skipped`,
+which the overview shows without treating it as a fault.
 
 ### LiteLLM policy callback
 
@@ -92,10 +99,10 @@ A small program mounted into the LiteLLM container. For every text generation
 request it
 
 - removes a client-supplied `watermarking` field,
-- applies the sampling guard to marked names,
+- applies the sampling guard to strict names,
 - admits exempt aliases only with explicit permission,
 - restricts a request that arrived on an open-access route to the model of
-  that route,
+  that route (Caddy names the route in the header `X-LLM-Manager-Route`),
 - adds `x-ai-generated`, `x-ai-watermarked` and `x-ai-watermark-profile`
   response headers.
 
@@ -124,6 +131,10 @@ Publishing the detector is optional. `/watermark/detect` then requires a
 detection key; each key has its own rate limit, and a limit of 0 lifts it, for
 parties that are entitled to unrestricted access. `/watermark/info` says
 without a key how to request one.
+
+The manager's own calls (text check in the UI, self-test) carry a secret
+header that exempts them from the rate limit. Caddy removes that header from
+requests that arrive from outside.
 
 ### Audio
 

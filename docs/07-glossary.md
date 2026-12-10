@@ -53,13 +53,13 @@ standard vLLM.
 A client request reaches a model by one of two paths, depending on the model
 type:
 
-- **Through LiteLLM** (`/v1/*`): for chat, vision and embedding. LiteLLM is an
-  intermediate proxy that bundles several models behind a single API, checks
-  API keys and can record usage.
-- **Straight to the container** (`/models/<name>/v1/*`): for TTS, image
-  generation and rerankers. The request goes directly to the vLLM container
-  without the LiteLLM detour, because these model types do not fit the LiteLLM
-  scheme - LiteLLM does not support the reranker endpoint, for instance.
+- **Through LiteLLM** (`/v1/*`): for chat, vision, embedding and rerankers.
+  LiteLLM is an intermediate proxy that bundles several models behind a single
+  API, checks API keys and can record usage.
+- **Straight to the container** (`/models/<name>/v1/*`): for speech-to-text,
+  TTS and image generation. The request goes directly to the vLLM container
+  without the LiteLLM detour, because audio and image APIs do not fit the
+  LiteLLM scheme well.
 
 Why it matters: the routing path determines which URL and which API key type
 works.

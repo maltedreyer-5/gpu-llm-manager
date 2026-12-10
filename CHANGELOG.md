@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0]
+
+### Changed
+
+- **Rerankers are served through LiteLLM** (`/v1/rerank`), like chat, vision
+  and embedding models, with the same keys, limits and spend tracking.
+  Open-access routes and alias hostnames for embedding and reranker models go
+  through LiteLLM as well; an alias hostname gets a restricted virtual key.
+- **Managed marking mode leaves sampling to the client.** Requests with
+  temperature 0 are served and not marked. The temperature floor applies in
+  strict mode only.
+- Marking is set up on first use: without a marked model there is no policy,
+  no file and no mount.
+- The UI is built for Gradio 6 (copy buttons through `buttons=["copy"]`,
+  chatbot in message format by default).
+- Direct routes forward the inference API under `/v1`. Metrics, health and
+  the engine control endpoints of vLLM-Omni stay on the Docker network.
+- `config.json` and the Caddyfile are written with mode 0600.
+- LiteLLM reads the master key from its container environment; the config
+  file refers to it by name.
+- LiteLLM is pinned to v1.113.1 (both images), Prometheus to v3.16.0 and
+  Grafana to 13.4.0.
+- The installer reads the image names it prints from `manager.py` and leaves
+  image versions in `config.json` empty, so the manager defaults apply.
+- The Updates tab shows the built-in default version of each component.
+- The RPM limit of an alias hostname is passed to LiteLLM as `rpm_limit`.
+
+### Removed
+
+- The direct route `/models/<name>/v1/rerank`.
+
 ## [1.2.0]
 
 ### Added

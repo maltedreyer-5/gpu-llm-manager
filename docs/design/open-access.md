@@ -27,31 +27,27 @@ client = OpenAI(base_url="https://host/open/qwen-35-27b/v1", api_key="dummy")
 client.chat.completions.create(model="qwen-35-27b", messages=[...])
 ```
 
-Supported endpoints: `/v1/chat/completions`, `/v1/completions`,
-`/v1/embeddings`, `/v1/rerank`, `/v1/models`.
+Supported endpoints: see FR-4a.
 
-**FR-4 Routing through Caddy, depending on the type:**
-
-- for `chat` and `vision`: Caddy checks for a non-empty bearer token, replaces
-  the Authorization header with the real master key and forwards to LiteLLM.
-  LiteLLM sees a valid master key and routes normally, so spend tracking
-  remains possible.
-- for `embedding` and `reranker`: Caddy forwards straight to
-  `vllm-<model>:8000`, bypassing LiteLLM. Rationale: LiteLLM does not support
-  `/v1/rerank` as a first-class endpoint, and the direct route is leaner and
-  more reliable for pooling models.
+**FR-4 Routing through Caddy:** Caddy checks for a non-empty bearer token,
+replaces the Authorization header with the real master key and forwards to
+LiteLLM. LiteLLM sees a valid master key and routes normally, so spend tracking
+remains possible. This is the same for chat, vision, embedding and reranker
+models.
 
 **FR-4a Path allowlist:** behind the prefix only the inference endpoints are
 reachable (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
-`/v1/messages`, `/v1/embeddings`, `/v1/models`; for direct-routed types
-`/v1/*`, `/rerank`, `/v2/rerank`, `/score`, `/pooling`). Everything else
-answers 404. This matters because Caddy injects the master key on this route:
-without the allowlist the LiteLLM management API (`/key/generate` and others)
-would be reachable with admin rights by anyone inside the firewall.
+`/v1/messages`, `/v1/embeddings`, `/v1/rerank`, `/v2/rerank`, `/v1/models`).
+Everything else answers 404. Caddy injects the master key on this route, and
+the allowlist keeps that key confined to inference: the LiteLLM management API
+(`/key/generate` and others) is not part of it.
 
 **FR-5 No hard model isolation:** a client on `/open/qwen-35-27b/v1` can
 technically send `model: "kimi-k25"` in the body and would reach that model.
-Accepted in a firewall-protected context.
+Accepted in a firewall-protected context. While a model is marked, the route
+is bound to its model: Caddy sets the header `X-LLM-Manager-Route` (and
+removes it from every other route), and the policy callback in LiteLLM
+rejects a request for a different model.
 
 **FR-6 UI:** a checkbox in the add and manage tabs, disabled for STT/TTS/TTI
 with an explanatory tooltip. Changing it triggers a Caddy reload.

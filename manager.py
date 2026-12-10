@@ -19,10 +19,10 @@ Security features:
 - Standard Gradio session management
 
 Runs on any Linux host with NVIDIA GPUs.
-Version: 1.2.0
+Version: 1.3.0
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 import gradio as gr
 import docker
@@ -79,8 +79,8 @@ DOCKER_NETWORK = "llm-network"
 # Default image versions (can be overridden in the config)
 DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
 DEFAULT_VLLM_OMNI_IMAGE = "vllm/vllm-omni:v0.34.0"
-DEFAULT_LITELLM_IMAGE = "ghcr.io/berriai/litellm:main-stable"
-DEFAULT_LITELLM_DB_IMAGE = "ghcr.io/berriai/litellm-database:main-stable"
+DEFAULT_LITELLM_IMAGE = "ghcr.io/berriai/litellm:v1.113.1"
+DEFAULT_LITELLM_DB_IMAGE = "ghcr.io/berriai/litellm-database:v1.113.1"
 DEFAULT_CADDY_IMAGE = "caddy:2.11.9"
 
 # Manager label for Docker containers (used for discovery and cleanup)
@@ -954,8 +954,8 @@ MODEL_TYPE_DEFAULTS: Dict[str, dict] = {
     },
     "reranker": {
         "default_extra_args": "--runner pooling",
-        "litellm_routing": False,    # LiteLLM does not support /v1/rerank as a first-class route
-        "litellm_mode": None,
+        "litellm_routing": True,     # /v1/rerank is served by LiteLLM (hosted_vllm provider)
+        "litellm_mode": "rerank",
         "needs_host_port": False,
         "chat_capable": False,
         "image_recipe": None,
@@ -1046,17 +1046,10 @@ def _deploy_config_key(display_name: str) -> str:
     return ""
 
 
-# Model types for which open access (/open/<n>/v1/*) can be enabled.
-# For routing details see generate_caddyfile():
-#   - chat, vision        -> via LiteLLM (spend tracking possible)
-#   - embedding, reranker -> straight to vLLM (LiteLLM cannot do /v1/rerank)
+# Model types for which open access (/open/<n>/v1/*) can be enabled. All of
+# them are routed through LiteLLM, so spend tracking and the path allowlist
+# apply uniformly.
 _OPEN_ACCESS_COMPATIBLE_TYPES = ("chat", "vision", "embedding", "reranker")
-
-# Model types that Caddy routes DIRECTLY to the vLLM container, bypassing
-# LiteLLM. Applies to open access AND alias hostnames.
-# Rationale: LiteLLM does not support /v1/rerank, and going direct is leaner
-# for embeddings. For chat/vision LiteLLM stays in the path (spend tracking).
-_DIRECT_ROUTED_TYPES = ("embedding", "reranker")
 
 def _is_open_access_compatible(model_type: str) -> bool:
     """True if the model type supports open access."""
@@ -1064,14 +1057,8 @@ def _is_open_access_compatible(model_type: str) -> bool:
 
 # Paths reachable through an open-access route (after the /open/<model> prefix
 # has been stripped). Everything else answers 404.
-OPEN_ACCESS_PATHS_LITELLM = ("/v1/chat/completions /v1/completions /v1/responses "
-                             "/v1/messages /v1/embeddings /v1/models")
-OPEN_ACCESS_PATHS_DIRECT = "/v1/* /rerank /v2/rerank /score /pooling"
-
-
-def _is_direct_routed(model_type: str) -> bool:
-    """True if the model type is routed straight to vLLM (bypassing LiteLLM)."""
-    return model_type in _DIRECT_ROUTED_TYPES
+OPEN_ACCESS_PATHS = ("/v1/chat/completions /v1/completions /v1/responses /v1/messages "
+                     "/v1/embeddings /v1/rerank /v2/rerank /v1/models")
 
 
 def _mask_secret(secret: str, show_chars: int = 4, reveal: bool = False) -> str:
@@ -1460,8 +1447,8 @@ class AppConfig:
     monitoring_enabled: bool = False
     monitoring_retention_days: int = 90
     grafana_password: str = ""
-    prometheus_version: str = "v3.4.0"
-    grafana_version: str = "11.6.0"
+    prometheus_version: str = "v3.16.0"
+    grafana_version: str = "13.4.0"
     alias_hostnames: List[dict] = field(default_factory=list)  # [{hostname, model, virtual_key, rpm_limit}]
     consistency_ignore: List[str] = field(default_factory=list)  # Container names the consistency tab ignores as "known external"
     # Marking of AI-generated content. Which models are marked is a per-model
@@ -1469,7 +1456,7 @@ class AppConfig:
     # Profiles: [{id, key, algorithm, context_width, created_at, retired_at, models}]
     watermark_profiles: List[dict] = field(default_factory=list)
     watermark_active_profile: str = ""           # id of the profile used for generation
-    watermark_min_temperature: float = 0.3       # lower bound enforced for marked models
+    watermark_min_temperature: float = 0.3       # lower bound enforced for models in strict mode
     watermark_operator_name: str = ""            # shown in headers, detector answers and /watermark/info
     watermark_contact: str = ""                  # how to request a detection key
     watermark_significance: float = 0.001        # significance level after correction
@@ -1660,10 +1647,13 @@ def evaluate_version_rules(model, version: str = "") -> List[str]:
 #
 # A model carries ONE setting, `watermark_mode`:
 #   off      - nothing is marked
-#   strict   - vLLM itself enforces the watermark; a client cannot opt out and
-#              there are no exceptions
-#   managed  - marked by default; an alias with `watermark: false` is an
-#              explicit exception that only keys naming that alias may use
+#   strict   - every output is marked: vLLM enforces the watermark, a client
+#              cannot opt out, and greedy requests are lifted to a temperature
+#              that can carry it
+#   managed  - marked by default, without getting in the way: temperature 0
+#              stays available (such output is not marked), and an alias with
+#              `watermark: false` is an explicit exception that only keys
+#              naming that alias may use
 # Everything else (flags, policy file, detector targets) is derived from it.
 
 WATERMARK_TEXT_TYPES = ("chat", "vision")
@@ -1904,9 +1894,9 @@ def validate_watermark_settings(model, app_config) -> str:
         if exempt and name == model.name:
             return (f"Alias '{name}': Der Alias mit dem Namen des Modells kann keine Ausnahme sein. "
                     f"Bitte einen eigenen Namen wählen, zum Beispiel '{name}-agent'.")
-        if marked_text and not exempt and _disables_sampling(params, extra_body):
+        if requested == "strict" and mtype in WATERMARK_TEXT_TYPES and _disables_sampling(params, extra_body):
             return (f"Alias '{name}': temperature 0, top_k 1 oder Beam Search schalten das "
-                    f"Wasserzeichen ab. Sampling ändern oder `watermark: false` setzen.")
+                    f"Wasserzeichen ab. Im Modus Strikt ist das nicht möglich.")
     if marked_text:
         try:
             extra = yaml.safe_load(getattr(model, "litellm_extra", "") or "") or {}
@@ -1916,9 +1906,9 @@ def validate_watermark_settings(model, app_config) -> str:
             body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
             if "watermarking" in extra or "watermarking" in body:
                 return "LiteLLM Extra: `watermarking` darf nicht direkt gesetzt werden."
-            if _disables_sampling(extra, body):
+            if requested == "strict" and _disables_sampling(extra, body):
                 return ("LiteLLM Extra: temperature 0, top_k 1 oder Beam Search schalten das "
-                        "Wasserzeichen ab.")
+                        "Wasserzeichen ab. Im Modus Strikt ist das nicht möglich.")
     return ""
 
 
@@ -2105,6 +2095,10 @@ def write_watermark_runtime_files(models, app_config) -> None:
     directory-mounted file and is replaced atomically; the callback is a
     single-file mount and is rewritten in place.
     """
+    in_use = (any(watermark_mode(m) != "off" for m in models)
+              or bool(getattr(app_config, "watermark_profiles", None)))
+    if not in_use:
+        return  # marking was never switched on: leave no trace
     litellm_dir = WATERMARK_DIR / "litellm"
     _write_if_changed(litellm_dir / "watermark_policy.py", WATERMARK_LITELLM_CALLBACK)
     policy = generate_watermark_policy(models, app_config)
@@ -2142,7 +2136,7 @@ Generated by GPU LLM Manager - do not edit, it is overwritten.
 
 What it does for every text generation request:
   * removes a client-supplied `watermarking` field (clients never decide)
-  * marked models: keeps sampling in a range that can carry a watermark
+  * strict models: keeps sampling in a range that can carry a watermark
   * exempt aliases: lets only keys through that name the alias explicitly
   * open-access route: restricts the request to the model of that route
   * adds x-ai-* response headers
@@ -2265,7 +2259,10 @@ class WatermarkPolicy(CustomLogger):
             return data
         strip_client_opt_out(data)
         mode = entry.get("mode")
-        if mode in ("strict", "managed"):
+        if mode == "strict":
+            # Only strict promises "every output": greedy decoding cannot
+            # carry a watermark, so it is lifted. Managed models keep
+            # temperature 0 available; such a request is simply not marked.
             guard_sampling(data, float(policy.get("min_temperature") or 0.0))
         elif mode == "exempt":
             if not may_use_exempt_alias(user_api_key_dict, name):
@@ -2292,8 +2289,9 @@ class WatermarkPolicy(CustomLogger):
             headers = {"x-ai-generated": "true", "x-ai-watermarked": "true" if marked else "false"}
             if marked and entry.get("profile"):
                 headers["x-ai-watermark-profile"] = str(entry["profile"])
-            if policy.get("operator"):
-                headers["x-ai-provider"] = str(policy["operator"])
+            operator = str(policy.get("operator") or "")
+            if operator and operator.isascii() and operator.isprintable():
+                headers["x-ai-provider"] = operator
             return headers
         except Exception:
             return None
@@ -3783,7 +3781,12 @@ class DockerManager:
         # file; the policy lives in a directory mount so it can be replaced
         # atomically and is picked up without a restart.
         wm_litellm_dir = WATERMARK_DIR / "litellm"
-        if (wm_litellm_dir / "watermark_policy.py").exists() and (wm_litellm_dir / "policy.json").exists():
+        try:
+            wants_policy = "watermark_policy.proxy_handler_instance" in config_path.read_text()
+        except OSError:
+            wants_policy = False
+        if wants_policy and (wm_litellm_dir / "watermark_policy.py").exists() \
+                and (wm_litellm_dir / "policy.json").exists():
             volumes[str((wm_litellm_dir / "watermark_policy.py").absolute())] = {
                 "bind": "/app/watermark_policy.py", "mode": "ro"}
             volumes[str(wm_litellm_dir.absolute())] = {"bind": "/app/wm_policy", "mode": "ro"}
@@ -4348,7 +4351,7 @@ def get_available_litellm_versions() -> List[str]:
     # the latest stable build and is the default.
     filtered = sorted({t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+(-stable)?", t)},
                       key=_semver_sort_key, reverse=True)
-    return ["main-stable", "main-latest"] + filtered[:15]
+    return filtered[:15] + ["main-stable", "main-latest"]
 
 
 def get_available_caddy_versions() -> List[str]:
@@ -4427,8 +4430,12 @@ class ConfigManager:
         """Saves the configuration."""
         if config is None:
             config = self.config
-        with open(self.config_file, "w") as f:
+        # config.json holds the master key, the database password, the HF
+        # token and the watermark keys: readable by the service user only.
+        fd = os.open(str(self.config_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(config.to_dict(), f, indent=2)
+        os.chmod(self.config_file, 0o600)
     
     def save(self) -> None:
         """Public method for saving."""
@@ -5247,7 +5254,9 @@ def generate_litellm_config(models: List[ModelConfig], api_key: str, global_time
 
     Args:
         models: list of model configurations
-        api_key: master API key
+        api_key: unused; the master key reaches LiteLLM through the
+            LITELLM_MASTER_KEY environment variable and is not written
+            to the file. Kept for call compatibility.
         Virtual keys are managed through PostgreSQL (LiteLLM API)
         global_timeout: global timeout fallback in seconds (default: 600)
     """
@@ -5395,7 +5404,9 @@ def generate_litellm_config(models: List[ModelConfig], api_key: str, global_time
         
         # General settings
         "general_settings": {
-            "master_key": api_key,
+            # Resolved from the container environment, so this file (which a
+            # non-root LiteLLM container has to be able to read) holds no secret.
+            "master_key": "os.environ/LITELLM_MASTER_KEY",
             # Logging for debugging and cost tracking
             "store_model_in_db": False,  # Without a DB
             # Max upload size for audio/file endpoints (in MB)
@@ -5668,7 +5679,9 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
 """
     
     # Direct routes: every non-LiteLLM model gets /models/<n>/*
-    # Auth: master key + all direct-route keys
+    # Auth: master key + all direct-route keys. Only the inference API under
+    # /v1 is exposed; metrics, health and the engine control endpoints of
+    # vLLM-Omni (/v1/omni/sleep, ...) stay inside the Docker network.
     direct_blocks = ""
     if models:
         # Collect every valid key for the direct routes
@@ -5705,6 +5718,10 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     # Model: {model.name} /models/{model.name}/v1/*
     handle_path /models/{model.name}/* {{
         route {{
+            @notapi_{safe_name} not path /v1/*
+            respond @notapi_{safe_name} "Not found" 404
+            @ctl_{safe_name} path /v1/omni/*
+            respond @ctl_{safe_name} "Not found" 404
             {auth_line}
             reverse_proxy @auth_{safe_name} {container_name}:8000 {{
                 transport http {{
@@ -5734,55 +5751,31 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     }}
 """
     
-    # Open-access routes
-    # Routing logic:
-    #   - chat/vision: via LiteLLM (with master-key rewrite) -> supports spend tracking
-    #   - embedding/reranker: straight to vLLM -> LiteLLM cannot do /v1/rerank and
-    #     for embeddings the direct route is leaner and more reliable
+    # Open-access routes: every compatible type goes through LiteLLM with a
+    # master-key rewrite, which keeps spend tracking and one set of rules.
     open_blocks = ""
     if models and api_key:
         for model in models:
             if not getattr(model, "open_access", False) or model.status != "running" or not _is_open_access_compatible(model.model_type):
                 continue
             safe_name = re.sub(r'[^a-zA-Z0-9_]', '_', model.name.lower())
-            container_name = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', model.name.lower())}"
-            if _is_direct_routed(model.model_type):
-                # Straight to vLLM (embedding, reranker)
-                open_blocks += f"""
+            # The master key is injected here, so the route must expose the
+            # inference endpoints ONLY. Without the path allowlist a client
+            # could reach the LiteLLM management API (/key/generate, ...)
+            # with admin rights.
+            open_blocks += f"""
     handle_path /open/{model.name}/* {{
         route {{
             @open_noauth_{safe_name} not header_regexp Authorization "^Bearer .+"
             respond @open_noauth_{safe_name} "Unauthorized - bearer token required" 401
-            @open_paths_{safe_name} path {OPEN_ACCESS_PATHS_DIRECT}
-            reverse_proxy @open_paths_{safe_name} {container_name}:8000 {{
-                transport http {{
-                    read_timeout 600s
-                    write_timeout 600s
-                }}
-            }}
-            respond "Not found" 404
-        }}
-    }}
-"""
-            else:
-                # Routed via LiteLLM with a master-key rewrite (chat, vision)
-                # The master key is injected here, so the route must expose the
-                # inference endpoints ONLY. Without the path allowlist a client
-                # could reach the LiteLLM management API (/key/generate, ...)
-                # with admin rights.
-                open_blocks += f"""
-    handle_path /open/{model.name}/* {{
-        route {{
-            @open_noauth_{safe_name} not header_regexp Authorization "^Bearer .+"
-            respond @open_noauth_{safe_name} "Unauthorized - bearer token required" 401
-            @open_paths_{safe_name} path {OPEN_ACCESS_PATHS_LITELLM}
+            @open_paths_{safe_name} path {OPEN_ACCESS_PATHS}
             reverse_proxy @open_paths_{safe_name} litellm-proxy:4000 {{
-                header_up Authorization "Bearer {api_key}"
-                header_up X-LLM-Manager-Route "open:{model.name}"
-                transport http {{
-                    read_timeout 600s
-                    write_timeout 600s
-                }}
+            header_up Authorization "Bearer {api_key}"
+            header_up X-LLM-Manager-Route "open:{model.name}"
+            transport http {{
+                read_timeout 600s
+                write_timeout 600s
+            }}
             }}
             respond "Not found" 404
         }}
@@ -5859,19 +5852,14 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
 }}
 """
     
-    # Alias hostnames: separate server blocks
-    # Routing logic (same shape as open access):
-    #   - chat/vision: via LiteLLM with a virtual key (spend tracking, RPM limits)
-    #   - embedding/reranker: straight to vLLM (LiteLLM does not know /v1/rerank)
+    # Alias hostnames: separate server blocks, routed via LiteLLM with a
+    # virtual key (spend tracking, RPM limits) for every model type.
     if alias_hostnames and models:
-        # Lookup map: model_name -> model_type
-        model_type_map = {m.name: m.model_type for m in models}
         for alias in alias_hostnames:
             ah = alias.get("hostname", "")
             if not ah:
                 continue
             alias_model = alias.get("model", "")
-            alias_type = model_type_map.get(alias_model, "")
 
             tls_block = ""
             # Only emit a TLS block when NO global acme_ca is configured
@@ -5879,36 +5867,13 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
             if email and not acme_ca:
                 tls_block = f"\n    tls {email}"
 
-            if _is_direct_routed(alias_type):
-                # Straight to the vLLM container (embedding, reranker)
-                # The model status has to be "running", otherwise this 502s
-                container_name = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', alias_model.lower())}"
-                base_config += f"""
+            # Routed via LiteLLM with a virtual key that is restricted to the model
+            vk = alias.get("virtual_key", "")
+            if not vk:
+                continue
+            base_config += f"""
 
-# Alias: {ah} → Modell: {alias_model} (direct vLLM, kein Virtual Key)
-{ah} {{{tls_block}
-    handle /v1/* {{
-        reverse_proxy {container_name}:8000 {{
-            transport http {{
-                read_timeout 600s
-                write_timeout 600s
-            }}
-        }}
-    }}
-    handle {{
-        respond "Not found" 404
-    }}
-}}
-"""
-            else:
-                # Routed via LiteLLM with a virtual key (chat, vision)
-                vk = alias.get("virtual_key", "")
-                if not vk:
-                    # No block for LiteLLM-routed models without a virtual key
-                    continue
-                base_config += f"""
-
-# Alias: {ah} → Modell: {alias_model}
+# Alias: {ah} -> model: {alias_model}
 {ah} {{{tls_block}
     handle /v1/* {{
         reverse_proxy litellm-proxy:4000 {{
@@ -6783,6 +6748,8 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 if type_defaults.get("litellm_routing", True):
                     if litellm_mode == "embedding":
                         lines.append(_tf('      Endpunkt: /v1/embeddings (via LiteLLM)'))
+                    elif litellm_mode == "rerank":
+                        lines.append(_tf('      Endpunkt: /v1/rerank (via LiteLLM)'))
                     else:
                         lines.append(_tf('      Endpunkt: /v1 (via LiteLLM, model={model.name})', model=model))
                 elif hostname:
@@ -7720,8 +7687,12 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         )
         
         CADDYFILE.parent.mkdir(parents=True, exist_ok=True)
+        # Written in place (single-file bind mount). The file contains the
+        # master key and the route keys; Caddy runs as root in its container
+        # and can still read it.
         with open(CADDYFILE, "w") as f:
             f.write(caddyfile_content)
+        os.chmod(CADDYFILE, 0o600)
         
         # Reload Caddy (if the container is running)
         try:
@@ -8171,8 +8142,12 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             watermark=caddy_watermark_settings(config_mgr.config),
         )
         CADDYFILE.parent.mkdir(parents=True, exist_ok=True)
+        # Written in place (single-file bind mount). The file contains the
+        # master key and the route keys; Caddy runs as root in its container
+        # and can still read it.
         with open(CADDYFILE, "w") as f:
             f.write(caddyfile_content)
+        os.chmod(CADDYFILE, 0o600)
         
         # Start/reload Caddy
         success, msg = docker_mgr.start_caddy(CADDYFILE)
@@ -8393,11 +8368,8 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
     def add_alias_hostname(hostname: str, model_name: str, rpm_limit: int = 0) -> str:
         """Adds an alias hostname.
 
-        The routing behaviour depends on the model type:
-        - chat/vision: via LiteLLM with a restricted virtual key
-          (spend tracking and RPM limits work)
-        - embedding/reranker: straight to vLLM, no virtual key needed
-          (LiteLLM does not support /v1/rerank; the RPM limit is ignored)
+        Every model type is routed through LiteLLM with a virtual key that is
+        restricted to the one model, so spend tracking and RPM limits work.
         """
         if not hostname or not hostname.strip():
             return _t("❌ Hostname ist erforderlich")
@@ -8416,41 +8388,33 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             if alias.get("hostname") == hostname:
                 return _tf("❌ Alias '{hostname}' existiert bereits", hostname=hostname)
         
-        # Routing decision: straight to vLLM or via LiteLLM?
-        direct_routed = _is_direct_routed(model.model_type)
         virtual_key = ""
+        # Create a virtual key via LiteLLM that is restricted to this model
+        try:
+            key_alias = f"alias-{hostname.split('.')[0]}"
+            payload = {
+                "key_alias": key_alias,
+                "models": [model_name],
+                "metadata": {"alias_hostname": hostname, "purpose": "open-access-alias"},
+            }
+            if rpm_limit and int(rpm_limit) > 0:
+                payload["rpm_limit"] = int(rpm_limit)
 
-        if direct_routed:
-            # Embedding / reranker: no virtual key, no RPM limit possible.
-            # rpm_limit is ignored (Caddy has no rate limiter on board).
-            pass
-        else:
-            # Chat / vision: create a virtual key via LiteLLM (restricted to this model)
-            try:
-                key_alias = f"alias-{hostname.split('.')[0]}"
-                payload = {
-                    "key_alias": key_alias,
-                    "models": [model_name],
-                    "metadata": {"alias_hostname": hostname, "purpose": "open-access-alias"},
-                }
-                if rpm_limit and int(rpm_limit) > 0:
-                    payload["max_parallel_requests"] = int(rpm_limit)
+            result = _litellm_api("POST", "/key/generate", payload)
 
+            # On a key_alias conflict: append a suffix
+            if "error" in result and "already exists" in str(result.get("error", "")):
+                import secrets
+                payload["key_alias"] = f"{key_alias}-{secrets.token_hex(3)}"
                 result = _litellm_api("POST", "/key/generate", payload)
 
-                # On a key_alias conflict: append a suffix
-                if "error" in result and "already exists" in str(result.get("error", "")):
-                    import secrets
-                    payload["key_alias"] = f"{key_alias}-{secrets.token_hex(3)}"
-                    result = _litellm_api("POST", "/key/generate", payload)
+            if "key" not in result:
+                error_detail = result.get("error", str(result))
+                return _tf("❌ Virtual Key konnte nicht erstellt werden:\n{_v0}\n\nIst LiteLLM mit PostgreSQL gestartet? Ist '{model_name}' in LiteLLM registriert?", _v0=str(error_detail)[:200], model_name=model_name)
 
-                if "key" not in result:
-                    error_detail = result.get("error", str(result))
-                    return _tf("❌ Virtual Key konnte nicht erstellt werden:\n{_v0}\n\nIst LiteLLM mit PostgreSQL gestartet? Ist '{model_name}' in LiteLLM registriert?", _v0=str(error_detail)[:200], model_name=model_name)
-
-                virtual_key = result["key"]
-            except Exception as e:
-                return _tf('❌ LiteLLM API Fehler: {_v0}\nIst LiteLLM mit PostgreSQL gestartet?', _v0=str(e)[:100])
+            virtual_key = result["key"]
+        except Exception as e:
+            return _tf('❌ LiteLLM API Fehler: {_v0}\nIst LiteLLM mit PostgreSQL gestartet?', _v0=str(e)[:100])
         
         # Save the alias
         config_mgr.config.alias_hostnames.append({
@@ -8464,10 +8428,6 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         # Refresh Caddy
         update_caddy_config()
         
-        if direct_routed:
-            return (
-                _tf("✅ Alias '{hostname}' → Modell '{model_name}' eingerichtet (direct vLLM)\nℹ️ Kein Virtual Key noetig (Typ: {model.model_type}).\n   RPM-Limit nicht moeglich (LiteLLM wird umgangen).\n\nDNS: CNAME {hostname} → {_v0}", hostname=hostname, model_name=model_name, model=model, _v0=config_mgr.config.https_hostname or 'Server-IP')
-            )
         return _tf("✅ Alias '{hostname}' → Modell '{model_name}' eingerichtet\n🔑 Virtual Key: {_v0}...\n\nDNS: CNAME {hostname} → {_v1}", hostname=hostname, model_name=model_name, _v0=virtual_key[:20], _v1=config_mgr.config.https_hostname or 'Server-IP')
     
     def remove_alias_hostname(hostname: str) -> str:
@@ -8527,9 +8487,9 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     try:
                         payload = {"key": vk}
                         if int(rpm_limit) > 0:
-                            payload["max_parallel_requests"] = int(rpm_limit)
+                            payload["rpm_limit"] = int(rpm_limit)
                         else:
-                            payload["max_parallel_requests"] = None
+                            payload["rpm_limit"] = None
                         _litellm_api("POST", "/key/update", payload)
                     except Exception:
                         pass
@@ -10086,7 +10046,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
     WM_MODE_LABELS = {
         "off": _t("Aus: Ausgaben werden nicht markiert"),
         "strict": _t("Strikt: jede Ausgabe wird markiert, ohne Ausnahme"),
-        "managed": _t("Verwaltet: markiert, Ausnahmen nur über freigegebene Aliase"),
+        "managed": _t("Verwaltet: markiert, temperature 0 und freigegebene Aliase bleiben möglich"),
     }
 
     def _wm_models() -> List:
@@ -10109,7 +10069,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         text = _tf("markiert {a} · übersprungen {b} · ohne {c}",
                    a=counts.get("watermarked", 0), b=counts.get("skipped", 0),
                    c=counts.get("not_watermarked", 0))
-        if counts.get("skipped", 0) > 0:
+        if counts.get("skipped", 0) > 0 and watermark_mode(model) == "strict":
             text = "⚠️ " + text
         return text
 
@@ -10130,7 +10090,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     if mode == "strict":
                         effect, who = _t("✅ markiert, erzwungen"), _t("alle Keys")
                     elif mode == "managed":
-                        effect, who = _t("✅ markiert"), _t("alle Keys")
+                        effect, who = _t("✅ markiert (außer bei temperature 0)"), _t("alle Keys")
                     elif mode == "exempt":
                         effect = _t("⚠️ Ausnahme: NICHT markiert")
                         who = _t("nur Keys, die diesen Alias ausdrücklich nennen")
@@ -10180,7 +10140,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                              host=host, n=len(cfg.detection_keys)))
         else:
             lines.append(_t("**Öffentliche Prüfung:** aus. Der Detektor ist nur hier im Manager nutzbar."))
-        lines.append(_tf("**Untergrenze temperature:** {t} für markierte Modelle (0 = keine Untergrenze).",
+        lines.append(_tf("**Untergrenze temperature:** {t} im Modus Strikt (0 = keine Untergrenze).",
                          t=cfg.watermark_min_temperature))
         return "\n\n".join(lines)
 
@@ -10522,8 +10482,8 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 "- Images are not marked.",
                 "- Audio: a client of a direct route can opt out per request; vLLM-Omni has no enforcement.",
                 "- Greedy decoding (temperature 0, top_k 1, beam search) cannot carry a text watermark. "
-                "The policy keeps requests through LiteLLM above the configured temperature floor; "
-                "the `skipped` counter shows requests that slipped through.",
+                "In strict mode the policy lifts such requests to the configured temperature floor; "
+                "in managed mode they stay possible and are counted as `skipped`.",
                 "- Short, heavily edited, translated or low-entropy text (code, structured output) may not be detectable.",
                 "- Anyone with access to the host or the Docker network can reach vLLM directly.", ""]
         return "\n".join(out)
@@ -10581,7 +10541,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                             lines=30,
                             max_lines=45,
                             interactive=False,
-                            show_copy_button=True
+                            buttons=["copy"]
                         )
                     with gr.Column(scale=1):
                         infra_display = gr.Textbox(
@@ -10590,7 +10550,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                             lines=30,
                             max_lines=45,
                             interactive=False,
-                            show_copy_button=True
+                            buttons=["copy"]
                         )
                 with gr.Row():
                     refresh_btn = gr.Button("🔄 Aktualisieren", variant="secondary")
@@ -11411,7 +11371,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                         label="Master-Key (Admin)",
                         value=config_mgr.config.litellm_api_key,
                         type="password",
-                        show_copy_button=True,
+                        buttons=["copy"],
                         info="Der globale 🔓-Toggle oben schaltet die Klartext-Anzeige um"
                     )
                 
@@ -11429,7 +11389,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     value=config_mgr.config.hf_token,
                     type="password",
                     placeholder="hf_...",
-                    show_copy_button=True,
+                    buttons=["copy"],
                     info="Der globale 🔓-Toggle oben schaltet die Klartext-Anzeige um"
                 )
                 
@@ -11458,7 +11418,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                         value=config_mgr.config.litellm_api_key,
                         type="password",
                         scale=4,
-                        show_copy_button=True,
+                        buttons=["copy"],
                         info="Der globale 🔓-Toggle oben schaltet die Klartext-Anzeige um"
                     )
                 
@@ -11793,7 +11753,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     try:
                         litellm_choices = get_available_litellm_versions()
                     except:
-                        litellm_choices = ["main-stable", "main-latest"]
+                        litellm_choices = ["v1.113.1", "main-stable"]
                     try:
                         caddy_choices = get_available_caddy_versions()
                     except:
@@ -11803,14 +11763,14 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                         version_vllm = gr.Dropdown(
                             label="vLLM Version",
                             choices=vllm_choices,
-                            value=config_mgr.config.vllm_version if config_mgr.config.vllm_version else vllm_choices[0] if vllm_choices else "latest",
+                            value=config_mgr.config.vllm_version or _image_tag(DEFAULT_VLLM_IMAGE),
                             allow_custom_value=True,
                             info=_tf('Default: {_v0}', _v0=DEFAULT_VLLM_IMAGE.split(':')[1])
                         )
                         version_vllm_omni = gr.Dropdown(
                             label="vLLM-Omni Version",
                             choices=vllm_omni_choices,
-                            value=config_mgr.config.vllm_omni_version if config_mgr.config.vllm_omni_version else vllm_omni_choices[0] if vllm_omni_choices else "latest",
+                            value=config_mgr.config.vllm_omni_version or _image_tag(DEFAULT_VLLM_OMNI_IMAGE),
                             allow_custom_value=True,
                             info=_tf('Default: {_v0} (vllm/vllm-omni)', _v0=DEFAULT_VLLM_OMNI_IMAGE.split(':')[1])
                         )
@@ -11819,14 +11779,14 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                         version_litellm = gr.Dropdown(
                             label="LiteLLM Version",
                             choices=litellm_choices,
-                            value=config_mgr.config.litellm_version if config_mgr.config.litellm_version else "main-stable",
+                            value=config_mgr.config.litellm_version if config_mgr.config.litellm_version else _image_tag(DEFAULT_LITELLM_IMAGE),
                             allow_custom_value=True,
-                            info=_tf('Default: main-stable (mit DB: litellm-database)')
+                            info=_tf('Default: {v} (mit DB: litellm-database)', v=_image_tag(DEFAULT_LITELLM_IMAGE))
                         )
                         version_caddy = gr.Dropdown(
                             label="Caddy Version",
                             choices=caddy_choices,
-                            value=config_mgr.config.caddy_version if config_mgr.config.caddy_version else caddy_choices[0] if caddy_choices else "latest",
+                            value=config_mgr.config.caddy_version or _image_tag(DEFAULT_CADDY_IMAGE),
                             allow_custom_value=True,
                             info=_tf("Default: {_v0} (ohne 'v'!)", _v0=DEFAULT_CADDY_IMAGE.split(':')[1])
                         )
@@ -11958,7 +11918,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     try:
                         litellm = get_available_litellm_versions()
                     except:
-                        litellm = ["main-stable", "main-latest"]
+                        litellm = ["v1.113.1", "main-stable"]
                     try:
                         caddy = get_available_caddy_versions()
                     except:
@@ -12060,7 +12020,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     value=_t("*Benchmark noch nicht gestartet*"),
                     lines=30,
                     max_lines=60,
-                    show_copy_button=True,
+                    buttons=["copy"],
                     interactive=False
                 )
                 
@@ -12114,7 +12074,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     value=_t("*Noch keine Analyse durchgeführt*"),
                     lines=35,
                     max_lines=60,
-                    show_copy_button=True,
+                    buttons=["copy"],
                     interactive=False
                 )
                 
@@ -12132,15 +12092,17 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 gr.Markdown(
                     "Markierte Modelle betten beim Erzeugen ein unsichtbares statistisches Wasserzeichen "
                     "in ihre Texte ein. Der Detektor kann es später nachweisen. "
-                    "Jedes Modell hat genau **eine** Einstellung, den Modus:"
+                    "Die Kennzeichnung ist freiwillig und pro Modell wählbar: Solange kein Modell markiert ist, "
+                    "ist nichts davon aktiv. Jedes Modell hat genau **eine** Einstellung, den Modus:"
                 )
                 gr.Markdown(
-                    "| Modus | Was passiert | Ausnahmen |\n"
+                    "| Modus | Was passiert | Was bleibt unmarkiert |\n"
                     "|---|---|---|\n"
-                    "| **Aus** | Nichts wird markiert. | – |\n"
-                    "| **Strikt** | Jede Ausgabe wird markiert. vLLM selbst setzt das durch, auch gegen den Wunsch des Clients. | Keine. |\n"
-                    "| **Verwaltet** | Jede Ausgabe wird markiert. | Nur über Aliase mit `watermark: false`, "
-                    "und nur für Keys, die genau diesen Alias in ihrer Modell-Liste nennen. |"
+                    "| **Aus** (Standard) | Nichts wird markiert. Für dieses Modell ist nichts weiter zu tun. | Alles. |\n"
+                    "| **Strikt** | Jede Ausgabe wird markiert. vLLM setzt das durch, auch gegen den Wunsch des Clients. "
+                    "Anfragen mit temperature 0 werden auf die Untergrenze angehoben. | Nichts. |\n"
+                    "| **Verwaltet** | Ausgaben werden markiert, ohne den Betrieb einzuschränken. | Anfragen mit "
+                    "temperature 0, und Aliase mit `watermark: false` für Keys, die genau diesen Alias nennen. |"
                 )
                 gr.Markdown(
                     "**Die Tabelle zeigt, was tatsächlich gilt.** Jede Zeile ist ein Name, unter dem ein Modell "
@@ -12223,14 +12185,14 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     wm_key_add_btn = gr.Button("➕ Prüf-Key anlegen")
                     wm_key_del_btn = gr.Button("🗑️ Prüf-Key mit diesem Namen löschen")
                 wm_key_result = gr.Textbox(label="Ergebnis", lines=1, interactive=False)
-                wm_key_new = gr.Textbox(label="Neuer Prüf-Key", interactive=False, show_copy_button=True)
+                wm_key_new = gr.Textbox(label="Neuer Prüf-Key", interactive=False, buttons=["copy"])
 
                 gr.Markdown("---\n### 5. Einstellungen und Schlüssel")
                 with gr.Row():
                     wm_min_temp = gr.Number(
                         label="Untergrenze temperature",
                         value=config_mgr.config.watermark_min_temperature,
-                        info="Anfragen mit niedrigerem Wert werden angehoben. Bei 0 kann kein Wasserzeichen entstehen."
+                        info="Gilt nur im Modus Strikt: Anfragen mit niedrigerem Wert werden angehoben."
                     )
                     wm_signif = gr.Number(label="Signifikanzschwelle",
                                           value=config_mgr.config.watermark_significance,
@@ -12352,8 +12314,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 # Chat area
                 chat_history = gr.Chatbot(
                     label="Unterhaltung",
-                    height=450,
-                    type="messages"
+                    height=450
                 )
                 
                 with gr.Row():
@@ -12622,7 +12583,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     return gr.update()
             # Master key fields: switch the display TYPE only, exactly as the HF
             # token field does. The full value is already loaded into the field and
-            # type="password" only hides it visually. Do NOT set show_copy_button
+            # type="password" only hides it visually. Do NOT set the copy button
             # via gr.update - some Gradio versions do not support it there and would
             # discard the entire update for that field, leaving it masked.
             # Switching the display type is the only approach that works

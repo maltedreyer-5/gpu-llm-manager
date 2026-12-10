@@ -52,7 +52,7 @@ strings that reach the display layer without a translation.
 |  |  +--------------v--------------+        |               |         |   |
 |  |  |  litellm-proxy              |        |               |         |   |
 |  |  |  /v1/* -> chat/vision/embed |        |               |         |   |
-|  |  |  litellm-database:main-stable|       |               |         |   |
+|  |  |  litellm-database:v1.113.1   |       |               |         |   |
 |  |  |  :4000 (Docker-internal)     |       |               |         |   |
 |  |  +--------------+--------------+        |               |         |   |
 |  |                 |                       |               |         |   |
@@ -130,50 +130,42 @@ For direct routes Caddy accepts several keys through an expression matcher:
 With only one key (no direct keys configured) a simple header match is used
 instead.
 
+A direct route forwards the inference API only. Two matchers in front of the
+key check answer everything else with 404:
+
+```caddy
+@notapi_voxtral_tts not path /v1/*
+respond @notapi_voxtral_tts "Not found" 404
+@ctl_voxtral_tts path /v1/omni/*
+respond @ctl_voxtral_tts "Not found" 404
+```
+
+Metrics, health and the engine control endpoints of vLLM-Omni stay on the
+Docker network.
+
 ### Open access routing
 
-For models with `open_access: true` the manager generates additional Caddy
-routes. The behaviour depends on the model type.
-
-**Variant 1 - chat / vision (via LiteLLM with a header rewrite):**
+For models with `open_access: true` the manager generates an additional Caddy
+route:
 
 ```
-/open/<model>/v1/* -> Caddy replaces the header: Authorization: Bearer <MASTER_KEY>
-                   -> forwarded to LiteLLM (which validates the master key)
+/open/<model>/v1/* -> Caddy requires a non-empty bearer token (401 otherwise)
+                   -> only the inference endpoints pass (404 otherwise)
+                   -> Caddy replaces the header: Authorization: Bearer <MASTER_KEY>
                    -> LiteLLM -> vLLM container
 ```
 
 The client token is never passed to LiteLLM; Caddy injects the real master key
-through `header_up Authorization`. Spend tracking remains possible, because
-LiteLLM sees a valid master key and can log the calls.
-
-**Variant 2 - embedding / reranker (straight to vLLM, bypassing LiteLLM):**
-
-```
-/open/<model>/v1/* -> Caddy -> vllm-<model>:8000 (direct)
-```
-
-Rationale: LiteLLM does not support `/v1/rerank` as a first-class endpoint, and
-direct routing is leaner and more reliable for pooling models.
-
-Both variants require a non-empty bearer token (401 otherwise) and expose only
-the inference endpoints behind the prefix (404 otherwise), so the injected
-master key never reaches the LiteLLM management API.
-
-The variant is chosen in the Caddyfile generator based on
-`_is_direct_routed(model_type)`. Both variants accept any non-empty bearer
-token.
+through `header_up Authorization`. The path allowlist is what keeps that key
+away from the LiteLLM management API. Spend tracking remains possible, because
+LiteLLM sees a valid key and logs the calls.
 
 Limitations: available only for chat, vision, embedding and reranker. No spend
 tracking, no rate limiting. Security has to come from a firewall in front.
 
 ### Alias hostnames
 
-For migrated servers the manager generates separate Caddy server blocks. The
-routing again depends on the model type, using the same `_is_direct_routed`
-helper.
-
-**Variant 1 - chat / vision (virtual key via LiteLLM):**
+For migrated servers the manager generates separate Caddy server blocks:
 
 ```
 llm3.example.org {
@@ -183,23 +175,10 @@ llm3.example.org {
 }
 ```
 
-Security model: the virtual key is restricted to exactly one model, so other
-models on the same server are unreachable through the alias hostname. The key
-is generated when the alias is created and deleted when it is removed.
-
-**Variant 2 - embedding / reranker (straight to vLLM):**
-
-```
-llm5.example.org {
-    /v1/* -> Caddy -> vllm-llm5:8000 (direct, no virtual key)
-    /*    -> 404
-}
-```
-
-No virtual key is needed here because LiteLLM is bypassed. RPM limits are not
-possible in this variant; if they are needed, another layer has to sit in front
-of Caddy. Model isolation still holds, because other models are reachable only
-through the main domain with a valid key.
+The virtual key is restricted to exactly one model, so other models on the
+same server are unreachable through the alias hostname. The key is generated
+when the alias is created and deleted when it is removed. This works the same
+way for chat, vision, embedding and reranker models.
 
 ## MIG management
 
@@ -360,8 +339,8 @@ version and package layout.
 |-----------|---------------|--------------|
 | vLLM | `vllm/vllm-openai:v0.35.0` | yes, in the Updates tab |
 | vLLM-Omni | `vllm/vllm-omni:v0.34.0` | yes, in the UI |
-| LiteLLM | `ghcr.io/berriai/litellm-database:main-stable` | yes, in the UI |
-| LiteLLM (no DB) | `ghcr.io/berriai/litellm:main-stable` | automatic when no db_password is set |
+| LiteLLM | `ghcr.io/berriai/litellm-database:v1.113.1` | yes, in the UI |
+| LiteLLM (no DB) | `ghcr.io/berriai/litellm:v1.113.1` | automatic when no db_password is set |
 | Caddy | `caddy:2.11.9` | yes, in the UI |
 | PostgreSQL | `postgres:16-alpine` | fixed |
 
@@ -485,7 +464,7 @@ Internet --?--> :443  (Caddy)         optional, HTTPS + API key + IP filter
 - `stop_postgres()` stops the container, does NOT remove it and NEVER deletes
   the volume
 - `safe_restart_litellm()` waits 3 s and never touches PostgreSQL or Caddy
-- `config.json` is root-readable only (0600)
+- `config.json` is readable by the service user only (0600)
 
 ### API security
 
@@ -507,7 +486,7 @@ Internet --?--> :443  (Caddy)         optional, HTTPS + API key + IP filter
 | Web UI framework | Gradio | >= 6.19.0 |
 | LLM inference | vLLM | 0.35 |
 | Multimodal inference | vLLM-Omni | 0.22.0 |
-| API proxy | LiteLLM | main-stable (database) |
+| API proxy | LiteLLM | v1.113.1 (database image) |
 | HTTPS reverse proxy | Caddy | 2.11.9 |
 | Database | PostgreSQL | 16 (Alpine) |
 | Container runtime | Docker | 24.0+ |

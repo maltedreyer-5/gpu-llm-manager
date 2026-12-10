@@ -216,7 +216,7 @@ fi
 detect_distro
 info "Distribution: ${DISTRO_NAME}"
 info "Package manager: ${PKG_MGR}"
-info "Installationsbenutzer: ${SERVICE_USER}"
+info "Service user: ${SERVICE_USER}"
 
 # --- WSL2 info ---
 if [[ "${IS_WSL}" == true ]]; then
@@ -638,10 +638,12 @@ fresh = {
     'https_email': old.get('https_email', ''),
     'https_admin_ips': old.get('https_admin_ips', ''),
     'acme_ca': old.get('acme_ca', ''),
-    'vllm_version': old.get('vllm_version', 'v0.35.0'),
-    'vllm_omni_version': old.get('vllm_omni_version', ''),
-    'litellm_version': old.get('litellm_version', 'main-stable'),
-    'caddy_version': old.get('caddy_version', '2.11.9'),
+    # Image versions stay empty: the manager then uses its built-in defaults,
+    # which is the one place they are maintained.
+    'vllm_version': '',
+    'vllm_omni_version': '',
+    'litellm_version': '',
+    'caddy_version': '',
 }
 with open('${INSTALL_DIR}/config.json', 'w') as f:
     json.dump(fresh, f, indent=2)
@@ -702,10 +704,12 @@ config = {
     'https_email': '',
     'https_admin_ips': '',
     'acme_ca': '',
-    'vllm_version': 'v0.35.0',
+    # Image versions stay empty: the manager then uses its built-in defaults,
+    # which is the one place they are maintained.
+    'vllm_version': '',
     'vllm_omni_version': '',
-    'litellm_version': 'main-stable',
-    'caddy_version': '2.11.9',
+    'litellm_version': '',
+    'caddy_version': '',
     'monitoring_enabled': False,
     'monitoring_retention_days': 90,
     'grafana_password': secrets.token_hex(16),
@@ -721,6 +725,10 @@ print('Initial config.json created')
     
     # Permissions
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${INSTALL_DIR}"
+    # config.json holds the master key, the database password and the HF token
+    if [[ -f "${INSTALL_DIR}/config.json" ]]; then
+        chmod 600 "${INSTALL_DIR}/config.json"
+    fi
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${CACHE_DIR}"
     ok "Directories created"
     
@@ -1021,7 +1029,7 @@ if command -v iptables &>/dev/null; then
                     ok "iptables-Regel persistent gespeichert (/etc/iptables/rules.v4)"
                 else
                     warn "iptables rule added, but not saved persistently"
-                    info "Manuell: sudo mkdir -p /etc/iptables && sudo sh -c 'iptables-save > /etc/iptables/rules.v4'"
+                    info "Manually: sudo mkdir -p /etc/iptables && sudo sh -c 'iptables-save > /etc/iptables/rules.v4'"
                 fi
             fi
         else
@@ -1032,11 +1040,28 @@ if command -v iptables &>/dev/null; then
     fi
 fi
 
+# Image names are read from manager.py, so these hints always name what the
+# manager actually runs. The fallbacks apply only when manager.py is missing.
+manager_default() {
+    sed -n "s/^$1 = \"\([^\"]*\)\".*/\1/p" "${SCRIPT_DIR}/${MANAGER_SCRIPT}" 2>/dev/null | head -1
+}
+manager_field() {
+    sed -n "s/^    $1: str = \"\([^\"]*\)\".*/\1/p" "${SCRIPT_DIR}/${MANAGER_SCRIPT}" 2>/dev/null | head -1
+}
+IMG_VLLM="$(manager_default DEFAULT_VLLM_IMAGE)";          IMG_VLLM="${IMG_VLLM:-vllm/vllm-openai:v0.35.0}"
+IMG_OMNI="$(manager_default DEFAULT_VLLM_OMNI_IMAGE)";     IMG_OMNI="${IMG_OMNI:-vllm/vllm-omni:v0.34.0}"
+IMG_LITELLM="$(manager_default DEFAULT_LITELLM_IMAGE)";    IMG_LITELLM="${IMG_LITELLM:-ghcr.io/berriai/litellm:v1.113.1}"
+IMG_LITELLM_DB="$(manager_default DEFAULT_LITELLM_DB_IMAGE)"; IMG_LITELLM_DB="${IMG_LITELLM_DB:-ghcr.io/berriai/litellm-database:v1.113.1}"
+IMG_CADDY="$(manager_default DEFAULT_CADDY_IMAGE)";        IMG_CADDY="${IMG_CADDY:-caddy:2.11.9}"
+VER_PROMETHEUS="$(manager_field prometheus_version)";      VER_PROMETHEUS="${VER_PROMETHEUS:-v3.16.0}"
+VER_GRAFANA="$(manager_field grafana_version)";            VER_GRAFANA="${VER_GRAFANA:-13.4.0}"
+IMG_DCGM="nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless"
+
 # Monitoring Docker images (informational only, not pulled automatically)
 info "Monitoring images (pull manually if you want monitoring):"
-info "  docker pull prom/prometheus:v3.4.0"
-info "  docker pull grafana/grafana:11.6.0"
-info "  docker pull nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless"
+info "  docker pull prom/prometheus:${VER_PROMETHEUS}"
+info "  docker pull grafana/grafana:${VER_GRAFANA}"
+info "  docker pull ${IMG_DCGM}"
 
 
 # ============================================================================
@@ -1106,15 +1131,17 @@ if [[ "${CHECK_ONLY}" == false ]]; then
     echo "     cd ${INSTALL_DIR} && ${VENV_DIR}/bin/python manager.py"
     echo
     echo "  Pull the Docker images (base):"
-    echo "     sudo docker pull vllm/vllm-openai:v0.35.0"
-    echo "     sudo docker pull ghcr.io/berriai/litellm-database:main-stable"
+    echo "     sudo docker pull ${IMG_VLLM}"
+    echo "     sudo docker pull ${IMG_OMNI}        # only for TTS and image models"
+    echo "     sudo docker pull ${IMG_LITELLM}"
+    echo "     sudo docker pull ${IMG_LITELLM_DB}  # used once virtual keys exist"
     echo "     sudo docker pull postgres:16-alpine"
-    echo "     sudo docker pull caddy:2.11.9"
+    echo "     sudo docker pull ${IMG_CADDY}"
     echo
-    echo "  Docker-Images pullen (Monitoring, optional):"
     echo "  Pull the Docker images (monitoring, optional):"
-    echo "     sudo docker pull grafana/grafana:11.6.0"
-    echo "     sudo docker pull nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless"
+    echo "     sudo docker pull prom/prometheus:${VER_PROMETHEUS}"
+    echo "     sudo docker pull grafana/grafana:${VER_GRAFANA}"
+    echo "     sudo docker pull ${IMG_DCGM}"
     echo
 else
     echo "  (Check mode - nothing was changed)"

@@ -19,10 +19,10 @@ Security features:
 - Standard Gradio session management
 
 Runs on any Linux host with NVIDIA GPUs.
-Version: 1.0.0
+Version: 1.0.1
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 import gradio as gr
 import docker
@@ -1056,6 +1056,13 @@ def _is_open_access_compatible(model_type: str) -> bool:
     """True if the model type supports open access."""
     return model_type in _OPEN_ACCESS_COMPATIBLE_TYPES
 
+# Paths reachable through an open-access route (after the /open/<model> prefix
+# has been stripped). Everything else answers 404.
+OPEN_ACCESS_PATHS_LITELLM = ("/v1/chat/completions /v1/completions /v1/responses "
+                             "/v1/messages /v1/embeddings /v1/models")
+OPEN_ACCESS_PATHS_DIRECT = "/v1/* /rerank /v2/rerank /score /pooling"
+
+
 def _is_direct_routed(model_type: str) -> bool:
     """True if the model type is routed straight to vLLM (bypassing LiteLLM)."""
     return model_type in _DIRECT_ROUTED_TYPES
@@ -1385,7 +1392,7 @@ class ModelConfig:
     replicas: int = 1                # Number of replicas (load balancing via LiteLLM)
     open_access: bool = False        # Open-access route /open/<n>/v1/* (any bearer key)
     deploy_config: str = ""          # vLLM-Omni deploy config (e.g. "qwen3_tts")
-    trust_remote_code: bool = True   # --trust-remote-code (security risk! only for models with custom code)
+    trust_remote_code: bool = False  # --trust-remote-code (security risk! only for models with custom code)
     is_omni: bool = False            # Superseded by model_type; read for config compatibility
     status: str = "stopped"
     container_id: Optional[str] = None
@@ -1946,7 +1953,7 @@ class DockerManager:
                 "--port", "8000",
                 "--tensor-parallel-size", str(num_gpus),
             ]
-            if getattr(model, "trust_remote_code", True):
+            if getattr(model, "trust_remote_code", False):
                 cmd.append("--trust-remote-code")
 
             deploy_cfg = getattr(model, "deploy_config", "") or type_defaults.get("omni_stage_config", "")
@@ -1985,7 +1992,7 @@ class DockerManager:
                 "--max-num-batched-tokens", str(max_batched_tokens),
                 "--gpu-memory-utilization", "0.90",
             ]
-            if getattr(model, "trust_remote_code", True):
+            if getattr(model, "trust_remote_code", False):
                 cmd.append("--trust-remote-code")
 
             type_extra = type_defaults.get("default_extra_args", "")
@@ -2052,10 +2059,10 @@ class DockerManager:
 
     # =================================================================
     # Consistency check (actual/target comparison)
-    # compute_expected_spec is a SIDE-EFFECT-FREE mirror of the command, env
-    # and image logic in start_vllm_container. It writes NO files and starts
-    # NO builds. When start_vllm_container changes, this function has to be
-    # updated with it.
+    # compute_expected_spec is SIDE-EFFECT FREE: it writes NO files and starts
+    # NO builds. Command, env and image come from the same helpers the start
+    # path uses (build_vllm_command, resolve_model_image), so the two cannot
+    # drift apart.
     # =================================================================
 
     # `--model` stays listed so that a container started in `--model` style does
@@ -4639,7 +4646,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         format console
     }}
 
-    # Max Upload-Größe (Audio-Dateien)
+    # Max upload size (audio files)
     request_body {{
         max_size 300MB
     }}
@@ -4701,7 +4708,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     if admin_ips:
         ip_list = " ".join(admin_ips)
         admin_block = f"""
-    # Admin-Bereich nur für bestimmte IPs
+    # Admin area restricted to specific IPs
     @admin_allowed remote_ip {ip_list}
     handle @admin_allowed {{
         reverse_proxy litellm-proxy:4000 {{
@@ -4729,24 +4736,41 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
                 # Straight to vLLM (embedding, reranker)
                 open_blocks += f"""
     handle_path /open/{model.name}/* {{
-        reverse_proxy {container_name}:8000 {{
-            transport http {{
-                read_timeout 600s
-                write_timeout 600s
+        route {{
+            @open_noauth_{safe_name} not header_regexp Authorization "^Bearer .+"
+            respond @open_noauth_{safe_name} "Unauthorized - bearer token required" 401
+            @open_paths_{safe_name} path {OPEN_ACCESS_PATHS_DIRECT}
+            reverse_proxy @open_paths_{safe_name} {container_name}:8000 {{
+                transport http {{
+                    read_timeout 600s
+                    write_timeout 600s
+                }}
             }}
+            respond "Not found" 404
         }}
     }}
 """
             else:
                 # Routed via LiteLLM with a master-key rewrite (chat, vision)
+                # The master key is injected here, so the route must expose the
+                # inference endpoints ONLY. Without the path allowlist a client
+                # could reach the LiteLLM management API (/key/generate, ...)
+                # with admin rights.
                 open_blocks += f"""
     handle_path /open/{model.name}/* {{
-        reverse_proxy litellm-proxy:4000 {{
-            header_up Authorization "Bearer {api_key}"
-            transport http {{
-                read_timeout 600s
-                write_timeout 600s
+        route {{
+            @open_noauth_{safe_name} not header_regexp Authorization "^Bearer .+"
+            respond @open_noauth_{safe_name} "Unauthorized - bearer token required" 401
+            @open_paths_{safe_name} path {OPEN_ACCESS_PATHS_LITELLM}
+            reverse_proxy @open_paths_{safe_name} litellm-proxy:4000 {{
+                header_up Authorization "Bearer {api_key}"
+                header_up X-LLM-Manager-Route "open:{model.name}"
+                transport http {{
+                    read_timeout 600s
+                    write_timeout 600s
+                }}
             }}
+            respond "Not found" 404
         }}
     }}
 """
@@ -4757,7 +4781,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         if admin_ips:
             ip_list = " ".join(admin_ips)
             grafana_block = f"""
-    # Grafana Dashboard (Admin-IPs)
+    # Grafana dashboard (admin IPs)
     handle /grafana* {{
         route {{
             @grafana_denied not remote_ip {ip_list} 127.0.0.1
@@ -4772,9 +4796,10 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     # Caddy sorts handle/handle_path by specificity:
     # /models/<name>/* (specific) BEFORE /v1/* (generic)
     base_config += f"""{grafana_block}{open_blocks}{direct_blocks}
-    # API-Endpoints (Chat, Embeddings, etc. über LiteLLM)
+    # API endpoints (chat, embeddings, etc. via LiteLLM)
     handle /v1/* {{
         reverse_proxy litellm-proxy:4000 {{
+            header_up -X-LLM-Manager-Route
             transport http {{
                 read_timeout 300s
                 write_timeout 300s
@@ -4786,7 +4811,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         reverse_proxy litellm-proxy:4000
     }}
 {admin_block}
-    # Alles andere blockieren
+    # Block everything else
     handle {{
         respond "Access denied" 403
     }}
@@ -5966,7 +5991,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                   quantization: str, max_len: int, extra_args: str, chat_template: str = "", 
                   litellm_extra: str = "", model_type_label: str = "", 
                   image_override: str = "", host_port: int = 0,
-                  extra_env: str = "", replicas: int = 1, open_access: bool = False, deploy_config_label: str = "", trust_remote_code: bool = True,
+                  extra_env: str = "", replicas: int = 1, open_access: bool = False, deploy_config_label: str = "", trust_remote_code: bool = False,
                   vllm_version: str = "", litellm_aliases: str = "") -> Tuple[str, List[List], str]:
         """Adds a new model."""
         # Validation
@@ -6309,7 +6334,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             getattr(model, "replicas", 1),
             getattr(model, "open_access", False),
             _deploy_config_label(getattr(model, "deploy_config", "")),
-            getattr(model, "trust_remote_code", True),
+            getattr(model, "trust_remote_code", False),
             getattr(model, "vllm_version", "") or "",
             getattr(model, "litellm_aliases", "") or "",
         )
@@ -6317,7 +6342,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
     def update_model_params(name: str, max_len: str, extra_args: str, extra_env: str,
                             chat_template: str,
                             litellm_extra: str, model_type_label: str, image_override: str,
-                            replicas: int = 1, open_access: bool = False, deploy_config_label: str = "", trust_remote_code: bool = True,
+                            replicas: int = 1, open_access: bool = False, deploy_config_label: str = "", trust_remote_code: bool = False,
                             vllm_version: str = "", litellm_aliases: str = "") -> Tuple[str, List[List], str]:
         """Updates the parameters of a model and restarts it."""
         if not name:
@@ -9324,7 +9349,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 )
                 add_trust_remote_code = gr.Checkbox(
                     label="🔓 Trust Remote Code",
-                    value=True,
+                    value=False,
                     info="⚠️ Sicherheitsrisiko: Erlaubt Ausführung von Python-Code aus dem HF-Repository. Nur aktivieren für Modelle mit custom Code (z.B. Omni/TTS). Standard-LLMs (Llama, Qwen, Mistral) brauchen das NICHT."
                 )
                 
@@ -10716,7 +10741,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 1,                             # add_replicas
                 False,                         # add_open_access
                 "(Keine — manuell in Extra Args)",  # add_deploy_config
-                True,                          # add_trust_remote_code
+                False,                         # add_trust_remote_code
                 "",                            # add_vllm_version
                 "",                            # add_litellm_aliases
                 "",                            # add_result

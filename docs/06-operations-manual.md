@@ -628,7 +628,13 @@ curl -sS https://<host>/v1/models -H "Authorization: Bearer <real-key>"
 curl -s -o /dev/null -w "%{http_code}\n" https://<host>/open/<model>/v1/models
 ```
 
-The third command must print `401`. If it prints `200`, stop and inspect the
+```bash
+# Management API through the open route - has to return 404:
+curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer x" \
+  https://<host>/open/<model>/key/list
+```
+
+The third command must print `401` and the fourth `404`. If it prints `200`, stop and inspect the
 generated Caddyfile before going any further.
 
 Emergency stop: the LiteLLM & HTTPS tab has "disable all open access", which

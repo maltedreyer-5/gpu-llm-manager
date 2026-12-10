@@ -7,7 +7,7 @@ type: software
 authors:
   - family-names: Dreyer
     given-names: Malte
-repository-code: "https://github.com/maltedreyer/gpu-llm-manager"
+repository-code: "https://github.com/maltedreyer-5/gpu-llm-manager"
 abstract: >-
   A single-file, web-based control panel for running LLM inference on
   self-hosted NVIDIA GPU servers. It manages vLLM and vLLM-Omni
@@ -27,4 +27,4 @@ keywords:
   - gradio
   - self-hosted
 license: MIT
-version: 1.0.0
+version: 1.0.1

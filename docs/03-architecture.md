@@ -316,7 +316,6 @@ vllm serve <hf_id>
 --host 0.0.0.0 --port 8000
 --max-num-seqs <num_gpus x 64>
 --max-num-batched-tokens <max(8192, max_model_len/2)>
---gpu-memory-utilization 0.90
 --max-model-len <configured>
 ```
 
@@ -358,11 +357,11 @@ version and package layout.
 
 | Component | Default image | Configurable |
 |-----------|---------------|--------------|
-| vLLM | `vllm/vllm-openai:v0.20.x` | yes, in the Updates tab |
-| vLLM-Omni | `vllm/vllm-omni:v0.22.0` | yes, in the UI |
+| vLLM | `vllm/vllm-openai:v0.35.0` | yes, in the Updates tab |
+| vLLM-Omni | `vllm/vllm-omni:v0.34.0` | yes, in the UI |
 | LiteLLM | `ghcr.io/berriai/litellm-database:main-stable` | yes, in the UI |
-| LiteLLM (no DB) | `ghcr.io/berriai/litellm:v1.81.9-stable` | automatic when no db_password is set |
-| Caddy | `caddy:2.11.0-beta.2` | yes, in the UI |
+| LiteLLM (no DB) | `ghcr.io/berriai/litellm:main-stable` | automatic when no db_password is set |
+| Caddy | `caddy:2.11.9` | yes, in the UI |
 | PostgreSQL | `postgres:16-alpine` | fixed |
 
 The `DEFAULT_*_IMAGE` constants in the code are only a fallback. What actually
@@ -505,10 +504,10 @@ Internet --?--> :443  (Caddy)         optional, HTTPS + API key + IP filter
 | Component | Technology | Version |
 |-----------|------------|---------|
 | Web UI framework | Gradio | >= 6.19.0 |
-| LLM inference | vLLM | 0.20.x |
+| LLM inference | vLLM | 0.35 |
 | Multimodal inference | vLLM-Omni | 0.22.0 |
 | API proxy | LiteLLM | main-stable (database) |
-| HTTPS reverse proxy | Caddy | 2.11.0-beta.2 |
+| HTTPS reverse proxy | Caddy | 2.11.9 |
 | Database | PostgreSQL | 16 (Alpine) |
 | Container runtime | Docker | 24.0+ |
 | GPU passthrough | NVIDIA Container Toolkit | 1.14+ |
@@ -516,7 +515,7 @@ Internet --?--> :443  (Caddy)         optional, HTTPS + API key + IP filter
 | Docker SDK | docker (Python) | current |
 | Configuration | PyYAML, JSON | - |
 | Data | pandas | current |
-| NVIDIA driver | 570.x+ | CUDA 12.8+ |
+| NVIDIA driver | as required by CUDA 13 | - |
 
 ## File system layout
 

@@ -6,8 +6,8 @@
 |-----------|---------|-------------|
 | Operating system | Ubuntu 22.04+ | Ubuntu 24.04 |
 | CPU architecture | x86_64 | x86_64 |
-| NVIDIA driver | >= 555 | >= 570 |
-| CUDA | 12.4+ | 12.8+ |
+| NVIDIA driver | as required by CUDA 13 (see NVIDIA's compatibility table) | current production branch |
+| CUDA | 13.0 (shipped in the vLLM image) | 13.0+ |
 | Docker | 24.0+ | 29.0+ |
 | NVIDIA Container Toolkit | 1.14+ | latest |
 | Python | 3.10+ | 3.12 |
@@ -118,11 +118,11 @@ with no manual intervention. Follow it with
 
 ```bash
 # Base images:
-sudo docker pull vllm/vllm-openai:v0.20.1
-sudo docker pull vllm/vllm-omni:v0.22.0
+sudo docker pull vllm/vllm-openai:v0.35.0
+sudo docker pull vllm/vllm-omni:v0.34.0
 sudo docker pull ghcr.io/berriai/litellm-database:main-stable
 sudo docker pull postgres:16-alpine
-sudo docker pull caddy:2.11.0-beta.2
+sudo docker pull caddy:2.11.9
 
 # Monitoring images (optional, only if you want the Grafana stack):
 sudo docker pull prom/prometheus:v3.4.0
@@ -140,22 +140,20 @@ sudo iptables -I DOCKER-USER -p tcp --dport 9400 -j ACCEPT
 sudo mkdir -p /etc/iptables && sudo sh -c 'iptables-save > /etc/iptables/rules.v4'
 
 # Recipe images for speech-to-text:
-sudo docker build -t vllm/vllm-openai:v0.20.1-whisper - << 'EOF'
-FROM vllm/vllm-openai:v0.20.1
+sudo docker build -t vllm/vllm-openai:v0.35.0-whisper - << 'EOF'
+FROM vllm/vllm-openai:v0.35.0
 RUN pip install --no-cache-dir --break-system-packages \
     openai-whisper librosa>=0.10.2 soundfile>=0.12.1 pydub>=0.25.1 soxr
 EOF
 
-sudo docker build -t vllm/vllm-openai:v0.20.1-audio - << 'EOF'
-FROM vllm/vllm-openai:v0.20.1
+sudo docker build -t vllm/vllm-openai:v0.35.0-audio - << 'EOF'
+FROM vllm/vllm-openai:v0.35.0
 RUN pip install --no-cache-dir --break-system-packages \
     mistral_common>=1.9.0 librosa>=0.10.2 soundfile>=0.12.1 pydub>=0.25.1 soxr
 EOF
 ```
 
-See [05-docker-images.md](05-docker-images.md) for the recipe mechanism and
-for building vLLM-Omni from source (older lines only - v0.22.0 is available
-through `docker pull`).
+See [05-docker-images.md](05-docker-images.md) for the recipe mechanism.
 
 ## Bringing it up
 
@@ -184,10 +182,10 @@ the English strings come from `i18n/en.json` next to `manager.py`.
 
 1. **Set the HuggingFace token** (Settings) - required for gated models
 2. **Configure the image versions** (Updates):
-   - vLLM: `v0.20.1`
-   - vLLM-Omni: `v0.22.0`
+   - vLLM: `v0.35.0`
+   - vLLM-Omni: `v0.34.0`
    - LiteLLM: `main-stable`
-   - Caddy: `2.11.0-beta.2`
+   - Caddy: `2.11.9`
 3. **Set up HTTPS** (LiteLLM & HTTPS) - hostname, e-mail, ACME server
 4. **Add the first model** (Add model)
 5. **Start LiteLLM** - the proxy for chat, vision and embedding
@@ -249,11 +247,11 @@ survives.
 
 ```bash
 # 1. Pull the new base image:
-sudo docker pull vllm/vllm-openai:v0.20.2   # example
+sudo docker pull vllm/vllm-openai:v0.35.0   # example
 
 # 2. Rebuild the recipes:
-sudo docker build -t vllm/vllm-openai:v0.20.2-whisper - << 'EOF'
-FROM vllm/vllm-openai:v0.20.2
+sudo docker build -t vllm/vllm-openai:v0.35.0-whisper - << 'EOF'
+FROM vllm/vllm-openai:v0.35.0
 RUN pip install --no-cache-dir --break-system-packages \
     openai-whisper librosa>=0.10.2 soundfile>=0.12.1 pydub>=0.25.1 soxr
 EOF

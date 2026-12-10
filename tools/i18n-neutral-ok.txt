@@ -238,3 +238,4 @@ pytorch_model.bin.index.json
 dense_expert_split
 https://huggingface.co/
 Typ x
+RUN (command -v uv >/dev/null 2>&1 && uv pip install --no-cache --python "$(command -v python3)" x) || pip install --no-cache-dir --break-system-packages x

@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0]
+
+### Changed
+
+- **Built for the current upstream lines:** vLLM 0.35, vLLM-Omni 0.34 and
+  Caddy 2.11.9. A model can still pin its own version.
+- `--gpu-memory-utilization` is left to vLLM for standard models. vLLM sizes
+  the extensible KV cache from the memory that is free after warmup. Set the
+  flag in the extra args when a GPU is shared.
+- Recipe builds install into the uv-managed virtualenv of current images and
+  fall back to `pip --break-system-packages`.
+- The version dropdowns list plain release tags only.
+- The Omni deploy directory falls back to the fixed source path in the image.
+
+### Added
+
+- Deploy configs GLM TTS, VoxCPM 2, Qwen3 TTS (high concurrency), IndexTTS 2
+  and Higgs Audio v2.
+
+### Removed
+
+- The `TRANSFORMERS_CACHE` environment variable (replaced by `HF_HOME`).
+
 ## [1.0.1]
 
 ### Changed

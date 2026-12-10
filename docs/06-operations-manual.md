@@ -227,7 +227,7 @@ under `vllm_omni/deploy/`. The manager knows the common ones through the
 
 ```bash
 docker images | grep "vllm-omni"
-# should show the desired version, e.g. vllm/vllm-omni:v0.22.0
+# should show the desired version, e.g. vllm/vllm-omni:v0.34.0
 ```
 
 If it is missing, see [section 6](#6-image-update).
@@ -243,7 +243,7 @@ If it is missing, see [section 6](#6-image-update).
 | Deploy config | `qwen3_tts` | From the dropdown |
 | Extra args | `--gpu-memory-utilization 0.90 --enforce-eager` | |
 
-Available deploy configs in image v0.22.0 (a selection):
+Available deploy configs in image v0.34.0 (a selection):
 
 - `qwen3_tts`, `qwen3_tts_high_concurrency`
 - `voxcpm2`
@@ -386,9 +386,7 @@ They are updated independently.
 ### Pull versus build
 
 - **standard vLLM** is available prebuilt on Docker Hub - `docker pull`
-- **vLLM-Omni** is on Docker Hub from v0.22.0 onwards - `docker pull`. Earlier
-  versions had to be built from source, see
-  [05-docker-images.md](05-docker-images.md)
+- **vLLM-Omni** is available prebuilt on Docker Hub - `docker pull`
 - **recipe images** (`-whisper`, `-audio` for STT) have to be rebuilt after
   every base update
 
@@ -396,7 +394,7 @@ They are updated independently.
 
 In the Updates tab:
 
-1. **Enter the version** - e.g. set vLLM-Omni to `v0.22.0`
+1. **Enter the version** - e.g. set vLLM-Omni to `v0.34.0`
 2. **Save the versions** - writes them into config.json
 3. **Pull images** - fetches the new image from Docker Hub
 4. **Apply updates** - there are two buttons:
@@ -433,22 +431,21 @@ An Omni major update can move or rename the deploy YAMLs. Before rolling out,
 check that the configs you use exist in the new image:
 
 ```bash
-docker run --rm --entrypoint ls vllm/vllm-omni:v0.22.0 \
+docker run --rm --entrypoint ls vllm/vllm-omni:v0.34.0 \
   /usr/local/lib/python3.12/dist-packages/vllm_omni/deploy/ | grep -E "qwen3_tts|voxcpm2|voxtral"
 ```
 
-### A note on standard vLLM major updates
+### A note on vLLM major updates
 
-Crossing a major boundary in standard vLLM (0.20 -> 0.21+) brings **hard
-breaking changes**: Transformers v4 to v5, a PyTorch upgrade, possibly a new
-CUDA version. MoE models with tensor parallelism are hit hardest. Before such
-an update:
+A new vLLM line can change the required host driver (CUDA 13 from 0.33),
+the Transformers version and default behaviour such as memory sizing. Before
+moving a host:
 
 - check driver compatibility
   (`nvidia-smi --query-gpu=driver_version --format=csv,noheader`)
-- test on one non-critical model first, using `image_override` in the manage
-  tab
-- do not do it without a concrete functional reason
+- move **one** non-critical model first, using the per-model vLLM version
+  (section 15)
+- read the upstream release notes for removed flags you carry in extra args
 
 ---
 

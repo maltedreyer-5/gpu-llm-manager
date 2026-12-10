@@ -37,12 +37,12 @@ The manager uses **two independently versioned** vLLM images:
 
 | Line | Image | Version | Used for |
 |------|-------|---------|----------|
-| Standard | `vllm/vllm-openai` | v0.20.x | Chat, vision, embedding, reranker, STT |
-| Omni | `vllm/vllm-omni` | v0.22.0 | TTS, image generation |
+| Standard | `vllm/vllm-openai` | v0.35.0 | Chat, vision, embedding, reranker, STT |
+| Omni | `vllm/vllm-omni` | v0.34.0 | TTS, image generation |
 
-They are updated separately: an Omni update does not move standard vLLM. The
-standard line stays on 0.20.x deliberately, because moving to 0.21+ forces
-Transformers v5, which brings breaking changes for MoE models.
+They are updated separately: an Omni update does not move standard vLLM. Each
+model can also pin its own version, so a model that does not yet run on the
+current line can stay behind while the rest moves on.
 
 What actually runs is the version set in the Updates tab and stored in
 `config.json`. The `DEFAULT_*_IMAGE` constants in the code are only a fallback

@@ -638,10 +638,10 @@ fresh = {
     'https_email': old.get('https_email', ''),
     'https_admin_ips': old.get('https_admin_ips', ''),
     'acme_ca': old.get('acme_ca', ''),
-    'vllm_version': old.get('vllm_version', 'v0.20.1'),
+    'vllm_version': old.get('vllm_version', 'v0.35.0'),
     'vllm_omni_version': old.get('vllm_omni_version', ''),
     'litellm_version': old.get('litellm_version', 'main-stable'),
-    'caddy_version': old.get('caddy_version', '2.11.0-beta.2'),
+    'caddy_version': old.get('caddy_version', '2.11.9'),
 }
 with open('${INSTALL_DIR}/config.json', 'w') as f:
     json.dump(fresh, f, indent=2)
@@ -702,10 +702,10 @@ config = {
     'https_email': '',
     'https_admin_ips': '',
     'acme_ca': '',
-    'vllm_version': 'v0.20.1',
+    'vllm_version': 'v0.35.0',
     'vllm_omni_version': '',
     'litellm_version': 'main-stable',
-    'caddy_version': '2.11.0-beta.2',
+    'caddy_version': '2.11.9',
     'monitoring_enabled': False,
     'monitoring_retention_days': 90,
     'grafana_password': secrets.token_hex(16),
@@ -1106,10 +1106,10 @@ if [[ "${CHECK_ONLY}" == false ]]; then
     echo "     cd ${INSTALL_DIR} && ${VENV_DIR}/bin/python manager.py"
     echo
     echo "  Pull the Docker images (base):"
-    echo "     sudo docker pull vllm/vllm-openai:v0.20.1"
+    echo "     sudo docker pull vllm/vllm-openai:v0.35.0"
     echo "     sudo docker pull ghcr.io/berriai/litellm-database:main-stable"
     echo "     sudo docker pull postgres:16-alpine"
-    echo "     sudo docker pull caddy:2.11.0-beta.2"
+    echo "     sudo docker pull caddy:2.11.9"
     echo
     echo "  Docker-Images pullen (Monitoring, optional):"
     echo "  Pull the Docker images (monitoring, optional):"

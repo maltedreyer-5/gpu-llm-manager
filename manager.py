@@ -19,10 +19,10 @@ Security features:
 - Standard Gradio session management
 
 Runs on any Linux host with NVIDIA GPUs.
-Version: 1.0.1
+Version: 1.1.0
 """
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 import gradio as gr
 import docker
@@ -76,11 +76,11 @@ HF_CACHE_DIR = Path(os.environ.get("HF_CACHE_DIR", "/var/lib/llm-cache"))
 DOCKER_NETWORK = "llm-network"
 
 # Default image versions (can be overridden in the config)
-DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.16.0"
-DEFAULT_VLLM_OMNI_IMAGE = "vllm/vllm-omni:v0.18.0"  # Built in-house from vllm-omni v0.18.0
-DEFAULT_LITELLM_IMAGE = "ghcr.io/berriai/litellm:v1.81.9-stable"
+DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
+DEFAULT_VLLM_OMNI_IMAGE = "vllm/vllm-omni:v0.34.0"
+DEFAULT_LITELLM_IMAGE = "ghcr.io/berriai/litellm:main-stable"
 DEFAULT_LITELLM_DB_IMAGE = "ghcr.io/berriai/litellm-database:main-stable"
-DEFAULT_CADDY_IMAGE = "caddy:2.11.0"
+DEFAULT_CADDY_IMAGE = "caddy:2.11.9"
 
 # Manager label for Docker containers (used for discovery and cleanup)
 MANAGER_LABEL = "gpu-llm-manager"
@@ -1023,6 +1023,11 @@ OMNI_DEPLOY_CONFIGS = {
     "bagel": "Bagel",
     "bagel_think": "Bagel Think",
     "glm_image": "GLM Image",
+    "glm_tts": "GLM TTS",
+    "voxcpm2": "VoxCPM 2",
+    "qwen3_tts_high_concurrency": "Qwen3 TTS (High Concurrency)",
+    "indextts2": "IndexTTS 2",
+    "higgs_audio_v2": "Higgs Audio v2",
     "ming_flash_omni_tts": "MingFlash Omni TTS",
     # --- MOSS-TTS family (YAMLs live in the Omni image under vllm_omni/deploy/) ---
     "moss_tts": "MOSS TTS (v1.5 / 8B)",          # MossTTSDelayModel 8B, n_vq=32 - general-purpose voice clone
@@ -1100,9 +1105,9 @@ def _deploy_config_label(key: str) -> str:
     return OMNI_DEPLOY_CONFIGS.get(key, "(Keine — manuell in Extra Args)")
 
 # Directory of the vLLM-Omni deploy YAMLs inside the official image.
-# Depends on the Python version and package layout, so this is only a
-# fallback; DockerManager.resolve_omni_deploy_dir() finds the real location.
-OMNI_DEPLOY_DIR_DEFAULT = "/usr/local/lib/python3.12/dist-packages/vllm_omni/deploy"
+# The image copies the source tree to this fixed path, independent of the
+# Python version. Only a fallback; DockerManager.resolve_omni_deploy_dir() finds the real location.
+OMNI_DEPLOY_DIR_DEFAULT = "/app/vllm-omni/vllm_omni/deploy"
 
 # Path at which an inline-maintained chat template is mounted in the container.
 CHAT_TEMPLATE_CONTAINER_PATH = "/app/chat_template.jinja2"
@@ -1233,7 +1238,11 @@ class ImageBuilder:
         pip_line = " ".join(f'"{p}"' for p in recipe["pip_packages"])
         dockerfile_content = (
             f"FROM {base_image}\n"
-            f"RUN pip install --no-cache-dir {pip_line}\n"
+            # vLLM images ship a uv-managed virtualenv; fall back to pip for
+            # images with a system Python.
+            f"RUN (command -v uv >/dev/null 2>&1 && uv pip install --no-cache "
+            f"--python \"$(command -v python3)\" {pip_line}) || "
+            f"pip install --no-cache-dir --break-system-packages {pip_line}\n"
             f"LABEL {self.BUILDER_LABEL}={self.BUILDER_VALUE}\n"
             f"LABEL {self.RECIPE_LABEL}={recipe_name}\n"
         )
@@ -1990,8 +1999,10 @@ class DockerManager:
                 "--port", "8000",
                 "--max-num-seqs", str(max_seqs),
                 "--max-num-batched-tokens", str(max_batched_tokens),
-                "--gpu-memory-utilization", "0.90",
             ]
+            # --gpu-memory-utilization is deliberately not set: vLLM sizes the
+            # extensible KV cache from the memory that is free after warmup.
+            # Set it in the extra args when a GPU is shared with other work.
             if getattr(model, "trust_remote_code", False):
                 cmd.append("--trust-remote-code")
 
@@ -2024,7 +2035,6 @@ class DockerManager:
         env.update({
             "VLLM_LOGGING_LEVEL": "INFO",
             "HF_HOME": "/root/.cache/huggingface",
-            "TRANSFORMERS_CACHE": "/root/.cache/huggingface/hub",
         })
 
         # MOSS deploy configs set stage 1 max_model_len=196608 (> the derived
@@ -3305,11 +3315,9 @@ def get_available_vllm_versions() -> List[str]:
     tags = fetch_docker_hub_tags("vllm/vllm-openai", limit=100)
     # Filter down to meaningful versions (v*), but without architecture suffixes
     # v0.16.0 OK, v0.16.0.post1 OK, v0.16.0-x86_64 no, v0.16.0-aarch64 no
-    arch_suffixes = ("-x86_64", "-aarch64", "-arm64", "-cuda")
-    filtered = [
-        t for t in tags 
-        if t.startswith("v") and not any(t.endswith(s) for s in arch_suffixes)
-    ]
+    # Plain release tags only: v0.35.0 and v0.35.0.post1, but no architecture
+    # or variant builds (v0.35.0-aarch64, -efa, -cu129, ...).
+    filtered = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+(\.post\d+)?", t)]
     # Sort by semantic versioning (newest first)
     filtered.sort(key=_semver_sort_key, reverse=True)
     # Deduplicate (in case pagination returns duplicates)
@@ -3321,47 +3329,30 @@ def get_available_vllm_versions() -> List[str]:
             deduped.append(t)
     # "latest" goes right at the top
     deduped.insert(0, "latest")
-    return deduped[:30] if deduped else ["latest", "v0.16.0", "v0.15.1"]
+    return deduped[:30] if deduped else ["latest", "v0.35.0", "v0.34.0"]
 
 
 def get_available_vllm_omni_versions() -> List[str]:
     """Fetches the available vLLM-Omni versions, sorted by version number (newest first)."""
     tags = fetch_docker_hub_tags("vllm/vllm-omni", limit=100)
-    arch_suffixes = ("-x86_64", "-aarch64", "-arm64", "-cuda")
-    filtered = [
-        t for t in tags 
-        if t.startswith("v") and not any(t.endswith(s) for s in arch_suffixes)
-    ]
+    # Plain release tags only: v0.35.0 and v0.35.0.post1, but no architecture
+    # or variant builds (v0.35.0-aarch64, -efa, -cu129, ...).
+    filtered = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+(\.post\d+)?", t)]
     filtered.sort(key=_semver_sort_key, reverse=True)
     seen = set()
     deduped = [t for t in filtered if t not in seen and not seen.add(t)]
     deduped.insert(0, "latest")
-    return deduped[:30] if deduped else ["latest", "v0.14.0rc1"]
+    return deduped[:30] if deduped else ["latest", "v0.34.0"]
 
 
 def get_available_litellm_versions() -> List[str]:
     """Fetches the available LiteLLM versions from GitHub releases, sorted by version number."""
     tags = fetch_ghcr_tags("BerriAI/litellm", limit=50)
-    
-    # Filter and format tags
-    filtered = []
-    seen = set()
-    
-    for tag in tags:
-        # LiteLLM release tags usually look like "v1.81.0"
-        # Docker tags are "v1.81.0-stable" or "main-latest"
-        if tag.startswith("v") and tag not in seen:
-            filtered.append(tag)
-            seen.add(tag)
-    
-    # Sort by semantic versioning (newest first)
-    filtered.sort(key=_semver_sort_key, reverse=True)
-    
-    # Convert to the Docker tag format (-stable)
-    result = ["main-latest"]
-    result.extend(f"{tag}-stable" for tag in filtered[:15])
-    
-    return result if len(result) > 1 else ["main-latest", "v1.81.9-stable", "v1.81.0-stable"]
+    # Release tags only (v1.113.1), no dev or rc builds. "main-stable" follows
+    # the latest stable build and is the default.
+    filtered = sorted({t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+(-stable)?", t)},
+                      key=_semver_sort_key, reverse=True)
+    return ["main-stable", "main-latest"] + filtered[:15]
 
 
 def get_available_caddy_versions() -> List[str]:
@@ -10256,15 +10247,15 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     try:
                         vllm_choices = get_available_vllm_versions()
                     except:
-                        vllm_choices = ["latest", "v0.14.1"]
+                        vllm_choices = ["latest", "v0.35.0"]
                     try:
                         vllm_omni_choices = get_available_vllm_omni_versions()
                     except:
-                        vllm_omni_choices = ["latest", "v0.14.0rc1"]
+                        vllm_omni_choices = ["latest", "v0.34.0"]
                     try:
                         litellm_choices = get_available_litellm_versions()
                     except:
-                        litellm_choices = ["main-latest", "v1.81.0-stable"]
+                        litellm_choices = ["main-stable", "main-latest"]
                     try:
                         caddy_choices = get_available_caddy_versions()
                     except:
@@ -10421,15 +10412,15 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     try:
                         vllm = get_available_vllm_versions()
                     except:
-                        vllm = ["latest", "v0.14.1"]
+                        vllm = ["latest", "v0.35.0"]
                     try:
                         vllm_omni = get_available_vllm_omni_versions()
                     except:
-                        vllm_omni = ["latest", "v0.14.0rc1"]
+                        vllm_omni = ["latest", "v0.34.0"]
                     try:
                         litellm = get_available_litellm_versions()
                     except:
-                        litellm = ["main-latest", "v1.81.0-stable"]
+                        litellm = ["main-stable", "main-latest"]
                     try:
                         caddy = get_available_caddy_versions()
                     except:

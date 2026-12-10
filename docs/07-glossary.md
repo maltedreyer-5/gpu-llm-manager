@@ -66,7 +66,7 @@ works.
 
 ### A.4 Image vs. container vs. deploy config
 
-- **Image:** the immutable template (e.g. `vllm/vllm-omni:v0.22.0`).
+- **Image:** the immutable template (e.g. `vllm/vllm-omni:v0.34.0`).
   Downloaded once.
 - **Container:** a running instance of an image. One container per model,
   created on "start" and removed on "stop".

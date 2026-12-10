@@ -39,7 +39,7 @@ file is missing the application runs unchanged and shows German text under
 | `vllm-<model>` | vllm-openai / vllm-omni | Starting a model | Docker-internal :8000 | No |
 | `litellm-proxy` | litellm-database | Starting LiteLLM | Docker-internal :4000 | No |
 | `litellm-db` | postgres:16-alpine | First virtual key | Docker-internal :5432 | Volume |
-| `caddy-proxy` | caddy:2.11.0-beta.2 | Enabling HTTPS | External :80, :443 | Volume |
+| `caddy-proxy` | caddy:2.11.9 | Enabling HTTPS | External :80, :443 | Volume |
 | `prometheus` | prom/prometheus:v3.4.0 | Starting monitoring | Docker-internal :9090 | Volume |
 | `grafana` | grafana/grafana:11.6.0 | Starting monitoring | 127.0.0.1:3000 | Volume |
 | `nvidia-gpu-exporter` | dcgm-exporter:4.5.2-4.8.1-distroless | Starting monitoring | Host network :9400 | No |
@@ -58,13 +58,13 @@ file is missing the application runs unchanged and shows German text under
 
 | Image | Size (extracted) | Source |
 |-------|------------------|--------|
-| `vllm/vllm-openai:v0.20.x` | ~21 GB | Docker Hub |
-| `vllm/vllm-omni:v0.22.0` | ~24 GB | Docker Hub |
-| `vllm/vllm-openai:v0.20.x-whisper` | ~23 GB | Built locally (recipe) |
-| `vllm/vllm-openai:v0.20.x-audio` | ~23 GB | Built locally (recipe) |
+| `vllm/vllm-openai:v0.35.0` | ~21 GB | Docker Hub |
+| `vllm/vllm-omni:v0.34.0` | ~24 GB | Docker Hub |
+| `vllm/vllm-openai:v0.35.0-whisper` | ~23 GB | Built locally (recipe) |
+| `vllm/vllm-openai:v0.35.0-audio` | ~23 GB | Built locally (recipe) |
 | `ghcr.io/berriai/litellm-database:main-stable` | ~1.8 GB | GitHub Container Registry |
 | `postgres:16-alpine` | ~0.1 GB | Docker Hub |
-| `caddy:2.11.0-beta.2` | ~0.06 GB | Docker Hub |
+| `caddy:2.11.9` | ~0.06 GB | Docker Hub |
 | `prom/prometheus:v3.4.0` | ~0.3 GB | Docker Hub (optional) |
 | `grafana/grafana:11.6.0` | ~0.5 GB | Docker Hub (optional) |
 | `nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless` | ~0.4 GB | Docker Hub (optional) |
@@ -101,7 +101,9 @@ nvidia-smi -i <gpu> -r          # GPU reset
 ### GPU resource usage
 
 - Containers get exclusive access to their assigned GPUs via `device_requests`
-- `gpu-memory-utilization: 0.90` - vLLM uses 90 % of the VRAM
+- vLLM sizes its KV cache from the memory free after warmup and uses the
+  whole assigned GPU; set `--gpu-memory-utilization` in the extra args to
+  share a GPU
 - MIG instances: a container gets an isolated GPU partition
 - Power monitoring: read-only access via `nvidia-smi`, every 2 seconds
 
@@ -192,10 +194,10 @@ docker volume rm litellm-db-data caddy_data caddy_config 2>/dev/null
 docker volume rm prometheus-data grafana-data 2>/dev/null
 
 # 4. Remove the Docker images (optional, frees ~60 GB)
-docker rmi vllm/vllm-openai:v0.20.1 vllm/vllm-omni:v0.22.0 2>/dev/null
-docker rmi vllm/vllm-openai:v0.20.1-whisper vllm/vllm-openai:v0.20.1-audio 2>/dev/null
+docker rmi vllm/vllm-openai:v0.35.0 vllm/vllm-omni:v0.34.0 2>/dev/null
+docker rmi vllm/vllm-openai:v0.35.0-whisper vllm/vllm-openai:v0.35.0-audio 2>/dev/null
 docker rmi ghcr.io/berriai/litellm-database:main-stable 2>/dev/null
-docker rmi postgres:16-alpine caddy:2.11.0-beta.2 2>/dev/null
+docker rmi postgres:16-alpine caddy:2.11.9 2>/dev/null
 docker rmi prom/prometheus:v3.4.0 grafana/grafana:11.6.0 2>/dev/null
 docker rmi nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless 2>/dev/null
 

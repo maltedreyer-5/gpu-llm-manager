@@ -141,7 +141,7 @@ Bundles chat, vision and embedding models behind one OpenAI-compatible API:
 For TTS and image generation models:
 
 - automatic use of the `vllm/vllm-omni` image
-- multi-stage pipelines through `--stage-configs-path` (a YAML file inside the
+- multi-stage pipelines through `--deploy-config` (a YAML file inside the
   image)
 - available stage configs include qwen3_tts, voxtral_tts, fish_speech_s2_pro,
   cosyvoice3, mimo_audio, bagel, glm_image, hunyuan_image3, mammoth_moda2 and
@@ -161,7 +161,7 @@ For model types that need additional Python packages:
 | audio | mistral_common, librosa, soundfile, pydub, soxr | Voxtral STT (realtime_stt) |
 
 Recipes are built as a Docker layer on top of the base image, producing tags
-like `vllm/vllm-openai:v0.20.x-whisper`.
+like `vllm/vllm-openai:v0.35.0-whisper`.
 
 ### 11. GPU calculator (scenario explorer)
 
@@ -457,7 +457,7 @@ ssh -L 7860:localhost:7860 user@gpu-server
 ### Typical workflow
 
 1. **Set the HuggingFace token** (Settings)
-2. **Configure the Docker images** (Updates) - vLLM v0.20.x, vLLM-Omni v0.22.0,
+2. **Configure the Docker images** (Updates) - vLLM v0.35.0, vLLM-Omni v0.34.0,
    LiteLLM main-stable
 3. **Optional: set up MIG** - partition a GPU for small models (STT, TTS)
 4. **Add a model** - model ID, GPUs/MIG, type, extra args, env vars
@@ -546,7 +546,7 @@ response = client_open.chat.completions.create(
 
 ## Supported models
 
-Everything vLLM v0.20.x and vLLM-Omni v0.22.0 support, including:
+Everything vLLM v0.35.0 and vLLM-Omni v0.34.0 support, including:
 
 **Chat/reasoning:** Meta Llama 3.1/3.2/3.3, Qwen 2.5/3/3.5, Mistral/Mixtral,
 DeepSeek V2/V3, GLM-4, Gemma 2, Phi-3/4, Kimi-K2.5

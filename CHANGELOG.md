@@ -4,6 +4,32 @@ All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0]
+
+### Added
+
+- **Marking of AI-generated content.** A text watermark per model with one
+  setting: off, strict (enforced by vLLM, no exceptions) or managed (marked,
+  exceptions through aliases with `watermark: false` for keys that list the
+  alias). The Marking tab shows per model and alias what happens to the output
+  and who can use it, with live counters.
+- A LiteLLM policy callback that removes client opt-outs, keeps sampling in a
+  range that can carry a watermark, guards exempt aliases and adds `x-ai-*`
+  response headers. It fails closed.
+- A detector container without GPU, an optional public endpoint
+  `/watermark/detect` with detection keys and per-key rate limits, and
+  `/watermark/info`.
+- Audio watermark (AudioSeal) for TTS models in strict mode.
+- Self-test and an exportable evidence report.
+- On open-access routes a request is bound to the model of the route while the
+  policy callback is active.
+
+### Changed
+
+- Starting LiteLLM recreates the container, so its mounts match the
+  configuration. PostgreSQL is not touched.
+- CI compiles the two programs that are embedded as string constants.
+
 ## [1.1.0]
 
 ### Changed

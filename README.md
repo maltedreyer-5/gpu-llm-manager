@@ -20,6 +20,8 @@ Gradio UI, available in **German and English** (`/de` and `/en`).
   aliases, cost tracking
 - Benchmark reports (TTFT/TPOT/percentiles), energy sessions (Wh per 1,000
   tokens), scenario explorer for VRAM planning
+- Marking of AI-generated output: text watermark with strict or managed mode per
+  model, audio watermark, detector with per-requester keys, evidence report
 - Static security scan of downloaded model repositories (pickle, network calls,
   `trust_remote_code`)
 - Bilingual UI; translations live in `i18n/en.json`, verified by

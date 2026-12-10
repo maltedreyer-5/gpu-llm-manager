@@ -19,6 +19,7 @@ mig_config.json
 mig-config.json
 exports/
 templates/
+watermark/
 grafana/
 manager.pid
 

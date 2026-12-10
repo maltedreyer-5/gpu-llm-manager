@@ -82,6 +82,7 @@ reports `healthy` afterwards. Not an error. (Glossary A.5)
 14. [Troubleshooting quick reference](#14-troubleshooting)
 15. [Move a single model to a different vLLM version](#15-per-model-version)
 16. [Set up LiteLLM aliases](#16-aliases)
+17. [Mark AI-generated content](#17-marking)
 
 ---
 
@@ -945,3 +946,144 @@ passes `extra_body.chat_template_kwargs` through to vLLM unchanged is a
 property of the LiteLLM version in use and has to be **verified
 operationally** - check the request that actually arrives at the backend once
 after rolling out.
+
+---
+
+<a name="17-marking"></a>
+## 17. Mark AI-generated content
+
+**When:** text or audio that leaves the server has to be recognisable as
+AI-generated. Background and limits:
+[design/watermarking.md](design/watermarking.md).
+
+Everything happens in the **Marking** tab. Its table is the reference: one row
+per name under which a model can be reached, with what happens to the output
+and who can use it.
+
+### Mark a model
+
+1. Section 1: select the model and choose the mode.
+   - **Strict:** every output is marked, no exceptions. Use this unless you
+     need exceptions.
+   - **Managed:** every output is marked, exceptions through approved aliases
+     (below).
+2. Apply. A running model is restarted; the first marked model also creates
+   the key profile.
+3. Check the table: the row has to read "marked" and, once requests have come
+   in, show counters.
+
+The model needs vLLM 0.34 or later. On an older version the mode is refused
+with a pointer to the per-model vLLM version (section 15).
+
+### Read the counters
+
+`marked 120 · skipped 0 · unmarked 4`
+
+- **marked:** requests that carry the watermark.
+- **skipped:** requests that should have been marked but could not be, almost
+  always because they were decoded greedily. Through LiteLLM the temperature
+  floor prevents this, so a growing number points at traffic that reaches the
+  container directly, or at a model whose own default temperature is 0. Give
+  such a model an alias with an explicit temperature.
+- **unmarked:** requests through an exempt alias. Expected in Managed mode.
+
+"Running WITHOUT watermark" means the container predates the setting or runs
+an image that ignored it. Restart the model.
+
+### Set up an exception for agents or code
+
+Managed mode only.
+
+1. Manage tab, LiteLLM aliases:
+
+   ```yaml
+   - name: llm3-agent
+     watermark: false
+     params:
+       temperature: 0.0
+   ```
+
+2. API keys tab: create a virtual key that names `llm3-agent` under allowed
+   models.
+3. Back in the Marking tab the alias appears as "Exception: NOT marked".
+
+A key without a model list gets 403 on the alias, and so does every
+open-access route. The master key works, because it is the proxy admin.
+
+### Run the detector
+
+1. Start a marked model at least once, so its tokenizer is in the model cache.
+2. Section 2: start the detector. It runs without GPU.
+3. Paste a text and check it. The answer is one of: watermark detected, no
+   watermark detected, text too short.
+
+"Not detected" does not mean a human wrote the text. Short, edited or very
+predictable text carries too little signal.
+
+Start the detector again after adding a marked model or rotating the key; the
+button refreshes its configuration.
+
+### Self-test and evidence
+
+Section 3. The self-test has the model write eight texts, checks that the
+detector finds the watermark, and checks six human-written reference texts for
+false hits. Run it after every vLLM update of a marked model. "Export
+evidence" writes a Markdown report with modes, images, counters and test
+results. It contains no keys.
+
+### Open detection to third parties
+
+Section 4. Requires HTTPS.
+
+1. Enter operator name and contact in section 5 and save.
+2. Create a detection key per requester. The limit is requests per minute;
+   0 lifts it.
+3. Tick "publish detection over HTTPS".
+
+```bash
+curl -sS https://<host>/watermark/info
+curl -sS https://<host>/watermark/detect \
+  -H "Authorization: Bearer sk-det-..." -H "Content-Type: application/json" \
+  -d '{"text": "..."}'
+```
+
+### Mark audio
+
+Set a TTS model to Strict. Two things to know:
+
+- The Omni image has to contain the `audioseal` package. If the model fails to
+  start, build an image on top of the stock one and enter it as image
+  override:
+
+  ```bash
+  sudo docker build -t vllm/vllm-omni:v0.34.0-watermark - << 'EOF'
+  FROM vllm/vllm-omni:v0.34.0
+  RUN uv pip install --python "$(command -v python3)" "audioseal>=0.2,<1.0"
+  EOF
+  ```
+
+  AudioSeal loads its model weights on first use; on a host without internet
+  access they have to be in the cache beforehand.
+- A client of the direct route can switch marking off for its own request.
+  Nothing between client and container can prevent that.
+
+### Rotate the key
+
+Section 5. Only when a key may have become known: every additional profile
+makes detection slightly less sensitive. The old profile stays for detection.
+Afterwards restart the marked models - until then the consistency tab shows
+them as divergent - and refresh the detector.
+
+**Back up `config.json`.** It holds the watermark keys. Without the key, text
+that was marked with it can no longer be recognised.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Mode refused: "needs vLLM v0.34.0 or later" | Model pinned to an older version | Raise the per-model vLLM version, pull the image |
+| 403 on an exempt alias | Key does not list the alias | Add the alias to the key's allowed models |
+| 503 "watermark policy unavailable" | LiteLLM cannot read the policy file | LiteLLM & HTTPS tab: restart LiteLLM |
+| `skipped` grows | Greedy requests reach the container | See "Read the counters" |
+| Detector: target unavailable | Tokenizer not copied yet, or it needs custom code | Start the model once, then refresh the detector |
+| All LiteLLM requests fail after enabling marking | LiteLLM image too old for the callback | Use the current LiteLLM image (Updates tab) |

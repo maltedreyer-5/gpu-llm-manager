@@ -43,6 +43,7 @@ file is missing the application runs unchanged and shows German text under
 | `prometheus` | prom/prometheus:v3.4.0 | Starting monitoring | Docker-internal :9090 | Volume |
 | `grafana` | grafana/grafana:11.6.0 | Starting monitoring | 127.0.0.1:3000 | Volume |
 | `nvidia-gpu-exporter` | dcgm-exporter:4.5.2-4.8.1-distroless | Starting monitoring | Host network :9400 | No |
+| `watermark-detector` | the vLLM image of a marked model | Starting the detector | Docker-internal :9000 | No |
 
 ### Docker volumes
 
@@ -118,6 +119,10 @@ nvidia-smi -i <gpu> -r          # GPU reset
 | `prometheus.yml` | Starting monitoring | Prometheus scrape targets (generated) |
 | `grafana/provisioning/` | Starting monitoring | Grafana datasource + dashboard JSON |
 | `exports/*.csv` | Energy export | Session data |
+| `watermark/keys/<profile>.key` | Marking a model | Watermark key, mode 0600, mounted read-only into vLLM |
+| `watermark/litellm/` | Marking a model | Policy callback and policy file for LiteLLM (no keys) |
+| `watermark/detector/` | Marking a model | Detector program, configuration with keys (0600), tokenizer copies |
+| `exports/watermark-report-*.md` | Evidence export | Report without keys |
 
 ## Network ports
 
@@ -151,6 +156,8 @@ configured explicitly.
 | Grafana password | config.json (as `grafana_password`) | Automatic (32 hex) |
 | Alias virtual keys | config.json (in `alias_hostnames[].virtual_key`) | Automatic, via the LiteLLM API |
 | DATABASE_URL | Environment variable in the LiteLLM container only | Never written to a file |
+| Watermark keys | config.json (in `watermark_profiles`), `watermark/keys/`, `watermark/detector/detector.json` | Automatic (63 bit) |
+| Detection keys | config.json (in `detection_keys`), Caddyfile | Automatic (40 hex) |
 
 ### What is NOT changed
 

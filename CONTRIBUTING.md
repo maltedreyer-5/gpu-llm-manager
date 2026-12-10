@@ -76,6 +76,16 @@ them:
 - **Infrastructure safety.** `stop_postgres()` must never remove the container
   or the volume. `safe_restart_litellm()` must never touch PostgreSQL or Caddy.
   The `litellm-db-data` volume holds every virtual key.
+- **`watermark_mode` is the only marking setting of a model.** The vLLM flag,
+  the policy file and the detector targets are derived from it. Do not add a
+  second switch: the Marking tab promises that its table shows what actually
+  happens.
+- **The watermark key never enters a container command or the policy file.**
+  vLLM reads it from a mounted file; only `config.json`, `watermark/keys/` and
+  `watermark/detector/detector.json` contain it.
+- **The two programs that run inside containers are string constants** in
+  `manager.py` (`WATERMARK_LITELLM_CALLBACK`, `WATERMARK_DETECTOR_SERVER`).
+  `py_compile` does not look inside strings, so CI compiles them separately.
 - **`MANAGER_LABEL` is how the manager finds its own containers.** Changing
   its value orphans every already-running container from the cleanup and
   decommissioning paths.

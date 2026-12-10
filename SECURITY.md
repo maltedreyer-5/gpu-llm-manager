@@ -35,6 +35,11 @@ network, not to be exposed to untrusted users.
 - bypassing the per-model restriction of a virtual key or an alias hostname
 - the model security scan failing to flag a repository pattern it claims to
   detect
+- obtaining unmarked text from a model in Strict mode, or from a model in
+  Managed mode without a key that lists an exempt alias, through Caddy or
+  LiteLLM
+- leakage of a watermark key through the UI, logs, the policy file, a
+  container command or the evidence report
 
 ### Out of scope
 
@@ -55,6 +60,10 @@ network, not to be exposed to untrusted users.
 - Vulnerabilities in vLLM, LiteLLM, Caddy, Gradio, PostgreSQL or the NVIDIA
   stack. Report those to their respective projects. If a manager default makes
   such a vulnerability materially worse, that is in scope.
+- **Removing a watermark from text.** Statistical text watermarks do not
+  survive paraphrasing or translation. That is a property of the technique.
+- **Opting out of audio marking** on a direct route, which vLLM-Omni permits
+  per request and the manager documents.
 - Model output: correctness, bias, and anything the model itself says or does.
 
 ## Security-relevant defaults

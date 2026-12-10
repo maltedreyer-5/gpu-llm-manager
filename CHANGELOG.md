@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1]
+
+### Changed
+
+- **Open-access routes forward the inference endpoints only** and require a
+  non-empty bearer token (401 without one, 404 for any other path). After
+  upgrading, use "reload Caddy".
+- `trust_remote_code` is off by default for new models.
+- Repository links in `CITATION.cff` and the issue templates point to the
+  published repository.
+- Comments in the generated Caddyfile are English.
+
 ## [1.0.0]
 
 Initial release.

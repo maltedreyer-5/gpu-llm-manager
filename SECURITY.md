@@ -42,7 +42,8 @@ network, not to be exposed to untrusted users.
   accounts, roles or permissions. It can start containers, allocate GPUs and
   read every secret. Exposing it to a non-administrator is a deployment error,
   not a vulnerability.
-- **Open access mode** deliberately accepts any non-empty bearer token. Its
+- **Open access mode** deliberately accepts any non-empty bearer token on the
+  inference endpoints. Its
   security rests entirely on the firewall in front of the server. This is
   documented in
   [docs/design/open-access.md](docs/design/open-access.md), including the fact

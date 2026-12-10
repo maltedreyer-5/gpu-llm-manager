@@ -155,6 +155,10 @@ LiteLLM sees a valid master key and can log the calls.
 Rationale: LiteLLM does not support `/v1/rerank` as a first-class endpoint, and
 direct routing is leaner and more reliable for pooling models.
 
+Both variants require a non-empty bearer token (401 otherwise) and expose only
+the inference endpoints behind the prefix (404 otherwise), so the injected
+master key never reaches the LiteLLM management API.
+
 The variant is chosen in the Caddyfile generator based on
 `_is_direct_routed(model_type)`. Both variants accept any non-empty bearer
 token.

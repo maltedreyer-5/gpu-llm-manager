@@ -103,8 +103,8 @@ models" field in the API keys tab is free text (comma-separated) and accepts
 alias names as typed; they are not offered as suggestions.
 
 **Alias hostnames do not know about LiteLLM aliases.** An alias hostname binds
-to a *configured model*, because it also has to serve the direct routes for
-embedding and reranker. A LiteLLM alias cannot be selected as its target. To
+to a *configured model*, and its virtual key is restricted to that model's
+name. A LiteLLM alias cannot be selected as its target. To
 offer an operating mode under its own hostname, point the hostname at the base
 model and keep selecting the mode through the model name in the request.
 

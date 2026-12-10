@@ -40,8 +40,8 @@ file is missing the application runs unchanged and shows German text under
 | `litellm-proxy` | litellm-database | Starting LiteLLM | Docker-internal :4000 | No |
 | `litellm-db` | postgres:16-alpine | First virtual key | Docker-internal :5432 | Volume |
 | `caddy-proxy` | caddy:2.11.9 | Enabling HTTPS | External :80, :443 | Volume |
-| `prometheus` | prom/prometheus:v3.4.0 | Starting monitoring | Docker-internal :9090 | Volume |
-| `grafana` | grafana/grafana:11.6.0 | Starting monitoring | 127.0.0.1:3000 | Volume |
+| `prometheus` | prom/prometheus:v3.16.0 | Starting monitoring | Docker-internal :9090 | Volume |
+| `grafana` | grafana/grafana:13.4.0 | Starting monitoring | 127.0.0.1:3000 | Volume |
 | `nvidia-gpu-exporter` | dcgm-exporter:4.5.2-4.8.1-distroless | Starting monitoring | Host network :9400 | No |
 | `watermark-detector` | the vLLM image of a marked model | Starting the detector | Docker-internal :9000 | No |
 
@@ -63,11 +63,11 @@ file is missing the application runs unchanged and shows German text under
 | `vllm/vllm-omni:v0.34.0` | ~24 GB | Docker Hub |
 | `vllm/vllm-openai:v0.35.0-whisper` | ~23 GB | Built locally (recipe) |
 | `vllm/vllm-openai:v0.35.0-audio` | ~23 GB | Built locally (recipe) |
-| `ghcr.io/berriai/litellm-database:main-stable` | ~1.8 GB | GitHub Container Registry |
+| `ghcr.io/berriai/litellm-database:v1.113.1` | ~1.8 GB | GitHub Container Registry |
 | `postgres:16-alpine` | ~0.1 GB | Docker Hub |
 | `caddy:2.11.9` | ~0.06 GB | Docker Hub |
-| `prom/prometheus:v3.4.0` | ~0.3 GB | Docker Hub (optional) |
-| `grafana/grafana:11.6.0` | ~0.5 GB | Docker Hub (optional) |
+| `prom/prometheus:v3.16.0` | ~0.3 GB | Docker Hub (optional) |
+| `grafana/grafana:13.4.0` | ~0.5 GB | Docker Hub (optional) |
 | `nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless` | ~0.4 GB | Docker Hub (optional) |
 
 **Total for Docker images: ~60-80 GB**, depending on how many older versions
@@ -203,9 +203,9 @@ docker volume rm prometheus-data grafana-data 2>/dev/null
 # 4. Remove the Docker images (optional, frees ~60 GB)
 docker rmi vllm/vllm-openai:v0.35.0 vllm/vllm-omni:v0.34.0 2>/dev/null
 docker rmi vllm/vllm-openai:v0.35.0-whisper vllm/vllm-openai:v0.35.0-audio 2>/dev/null
-docker rmi ghcr.io/berriai/litellm-database:main-stable 2>/dev/null
+docker rmi ghcr.io/berriai/litellm-database:v1.113.1 2>/dev/null
 docker rmi postgres:16-alpine caddy:2.11.9 2>/dev/null
-docker rmi prom/prometheus:v3.4.0 grafana/grafana:11.6.0 2>/dev/null
+docker rmi prom/prometheus:v3.16.0 grafana/grafana:13.4.0 2>/dev/null
 docker rmi nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless 2>/dev/null
 
 # 5. Remove the iptables rule (monitoring)

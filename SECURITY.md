@@ -76,7 +76,7 @@ These are deliberate and documented in
   the `llm-network` Docker network
 - `DATABASE_URL` exists only as a container environment variable, never in a
   configuration file
-- `config.json` is root-readable only (0600) and contains the master key, the
+- `config.json` is readable by the service user only (0600) and contains the master key, the
   database password and the Grafana password
 - secrets are masked in the UI by default; the reveal toggle is per-session and
   never persisted

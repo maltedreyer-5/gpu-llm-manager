@@ -55,16 +55,15 @@ Each model type gets its own routing, Docker image and API endpoints:
 | Chat (LLM) | Qwen3.5, Llama 3.3 | vllm-openai | LiteLLM `/v1/*` | `/v1/chat/completions` |
 | Vision-language | Kimi-K2.5, Qwen3-VL | vllm-openai | LiteLLM `/v1/*` | `/v1/chat/completions` (with image) |
 | Embedding | BGE, E5, Qwen3-Embedding | vllm-openai | LiteLLM `/v1/*` | `/v1/embeddings` |
-| Reranker / scoring | Qwen3-Reranker, bge-reranker | vllm-openai | Direct to vLLM | `/v1/rerank` |
+| Reranker / scoring | Qwen3-Reranker, bge-reranker | vllm-openai | LiteLLM `/v1/*` | `/v1/rerank` |
 | Speech-to-text | Qwen3-ASR | vllm-openai + whisper recipe | Direct `/models/<n>/v1/*` | `/v1/audio/transcriptions` |
 | Realtime STT | Voxtral-STT | vllm-openai + audio recipe | Direct `/models/<n>/v1/*` | `/v1/audio/transcriptions` |
 | Text-to-speech | Voxtral-TTS, Fish S2 Pro, Qwen3-TTS | vllm-omni | Direct `/models/<n>/v1/*` | `/v1/audio/speech` |
 | Image generation | Flux2, GLM-Image | vllm-omni | Direct `/models/<n>/v1/*` | `/v1/images/generations` |
 
-LiteLLM cannot serve `/v1/rerank` as a first-class endpoint, so reranker models
-are routed straight to the vLLM container, like STT and TTS. The default
-`extra_args` for rerankers is `--runner pooling`; embedding models have used
-the same flag since vLLM 0.20, replacing the deprecated `--task embed`.
+Chat, vision, embedding and reranker models all go through LiteLLM, so they
+share one set of keys, limits and spend tracking. The default `extra_args` for
+embedding and reranker models is `--runner pooling`.
 
 ### 4. Model management
 
@@ -89,13 +88,16 @@ Two routing paths, depending on the model type:
 
 | Route | Auth | Target | Model types |
 |-------|------|--------|-------------|
-| `/v1/*` | LiteLLM (virtual keys + master) | LiteLLM -> vLLM | Chat, vision, embedding |
-| `/models/<n>/v1/*` | Caddy (master + direct keys) | vLLM directly | STT, TTS, TTI, reranker |
+| `/v1/*` | LiteLLM (virtual keys + master) | LiteLLM -> vLLM | Chat, vision, embedding, reranker |
+| `/models/<n>/v1/*` | Caddy (master + direct keys) | vLLM directly | STT, TTS, TTI |
 
 Clients set:
 
-- chat/vision/embedding: `base_url=https://host/v1`, `model=name`
-- STT/TTS/TTI/reranker: `base_url=https://host/models/<n>/v1`
+- chat/vision/embedding/reranker: `base_url=https://host/v1`, `model=name`
+- STT/TTS/TTI: `base_url=https://host/models/<n>/v1`
+
+Direct routes expose the inference API under `/v1` only. Metrics, health and
+the engine control endpoints of vLLM-Omni are not reachable from outside.
 
 ### 6. API key management
 
@@ -143,9 +145,14 @@ For TTS and image generation models:
 - automatic use of the `vllm/vllm-omni` image
 - multi-stage pipelines through `--deploy-config` (a YAML file inside the
   image)
-- available stage configs include qwen3_tts, voxtral_tts, fish_speech_s2_pro,
-  cosyvoice3, mimo_audio, bagel, glm_image, hunyuan_image3, mammoth_moda2 and
-  qwen3_omni_moe
+- deploy configs offered in the UI include qwen3_tts, voxtral_tts,
+  fish_qwen3_omni, cosyvoice3, voxcpm2, glm_tts, indextts2, higgs_audio_v2,
+  mimo_audio, bagel, glm_image and qwen3_omni_moe; any other file under
+  `vllm_omni/deploy/` can be named in the extra args
+- the whole inference API of the container is reachable under
+  `/models/<n>/v1/`, including the endpoints of current Omni releases:
+  `/v1/audio/speech`, `/v1/audio/speech/stream`, `/v1/audio/voices`,
+  `/v1/images/generations`, `/v1/images/edits`, `/v1/videos` and `/v1/realtime`
 - entrypoint override (`entrypoint=[]`) for consistent container starts
 - the `--omni` flag is set automatically
 - the default TTS stage config is `qwen3_tts.yaml`, overridable through extra
@@ -228,13 +235,9 @@ For chat, vision, embedding and reranker models on firewall-protected networks:
 
 - a per-model "open access" checkbox in the add and manage tabs
 - an additional route `/open/<model>/v1/*` that accepts any non-empty bearer
-  token
-- routing depends on the type:
-  - **chat/vision:** Caddy replaces the client token with the real master key
-    and forwards to LiteLLM, so spend tracking still works
-  - **embedding/reranker:** Caddy forwards straight to the vLLM container,
-    bypassing LiteLLM, because `/v1/rerank` is unsupported there and going
-    direct is leaner for embeddings
+  token and exposes the inference endpoints only
+- Caddy replaces the client token with the real master key and forwards to
+  LiteLLM, so spend tracking still works
 - clients use the standard OpenAI API unchanged
 - a kill switch ("disable all open access") in the LiteLLM & HTTPS tab turns
   every open-access route off immediately
@@ -304,11 +307,8 @@ For migrating models from another server while keeping the original URL:
 - a DNS alias (CNAME) points the old hostname at the GPU server
 - Caddy creates its own server block per alias, with an automatic TLS
   certificate
-- routing depends on the type:
-  - **chat/vision:** a restricted LiteLLM virtual key is created per alias that
-    can serve only that one model. Spend tracking and RPM limits work.
-  - **embedding/reranker:** forwarded straight to the vLLM container without a
-    virtual key. No RPM limit is possible, but the LiteLLM overhead disappears.
+- a restricted LiteLLM virtual key is created per alias that can serve only
+  that one model. Spend tracking and RPM limits work for every model type.
 - other models on the server are not reachable through the alias
 - clients keep using the same base URL and model name, so nothing changes on
   their side
@@ -422,8 +422,9 @@ Checks downloaded model repositories for security risks before deployment:
 Text and audio that models generate can be marked in a machine-readable way:
 
 - **text:** vLLM embeds a statistical watermark while sampling. Each model has
-  one mode: off, strict (enforced by vLLM, no exceptions) or managed (marked,
-  exceptions through explicitly approved aliases)
+  one mode: off (the default), strict (every output is marked, enforced by
+  vLLM) or managed (marked without restricting operation: temperature 0 and
+  explicitly approved aliases stay unmarked)
 - **audio:** vLLM-Omni marks generated audio with AudioSeal
 - a table in the Marking tab shows per model and alias what happens to the
   output and who can use it, together with live counters
@@ -476,7 +477,7 @@ ssh -L 7860:localhost:7860 user@gpu-server
 
 1. **Set the HuggingFace token** (Settings)
 2. **Configure the Docker images** (Updates) - vLLM v0.35.0, vLLM-Omni v0.34.0,
-   LiteLLM main-stable
+   LiteLLM v1.113.1
 3. **Optional: set up MIG** - partition a GPU for small models (STT, TTS)
 4. **Add a model** - model ID, GPUs/MIG, type, extra args, env vars
 5. **Start the model** (Status) - the container is created and started
@@ -505,10 +506,10 @@ curl https://host/v1/embeddings \
   -d '{"model": "qwen3-embed", "input": "Hello world"}'
 ```
 
-Reranker model (direct route, since LiteLLM does not support `/v1/rerank`):
+Reranker model (through LiteLLM):
 
 ```bash
-curl https://host/models/qwen3-reranker/v1/rerank \
+curl https://host/v1/rerank \
   -H "Authorization: Bearer sk-..." \
   -H "Content-Type: application/json" \
   -d '{

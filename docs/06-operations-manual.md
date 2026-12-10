@@ -46,9 +46,9 @@ numbers** and are updated independently. "vLLM 0.22" almost always means the
 Omni line - do not confuse the two. (Glossary A.2)
 
 **3. Requests reach models by two paths.**
-Chat, vision and embedding go through the *LiteLLM* proxy (URL `/v1/*`). TTS,
-image generation and rerankers go *directly* to the container (URL
-`/models/<name>/v1/*`). The path determines which URL and which key type works.
+Chat, vision, embedding and rerankers go through the *LiteLLM* proxy (URL
+`/v1/*`). Speech-to-text, TTS and image generation go *directly* to the
+container (URL `/models/<name>/v1/*`). The path determines which URL and which key type works.
 (Glossary A.3)
 
 **4. Image, container and deploy config are three different things.**
@@ -279,8 +279,8 @@ curl -X POST https://<host>/models/qwen3-tts/v1/audio/speech \
 ## 4. Deploy a new reranker model
 
 Rerankers (scoring models for RAG) are their own model type. They use the
-standard vLLM image but run over direct routes, because LiteLLM does not
-support `/v1/rerank`.
+standard vLLM image and are reached through LiteLLM at `/v1/rerank`, with the
+same keys, limits and spend tracking as chat models.
 
 ### Step 1: pick the right model variant
 
@@ -313,7 +313,7 @@ right order but shifted in absolute value.
 ### Step 3: test
 
 ```bash
-curl -sS https://<host>/models/reranker8b/v1/rerank \
+curl -sS https://<host>/v1/rerank \
   -H "Authorization: Bearer <key>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -501,8 +501,10 @@ API keys and settings are preserved.
 
 ### Restarting LiteLLM
 
-LiteLLM routes every chat, vision and embedding request, so a restart
-interrupts them briefly.
+LiteLLM routes every chat, vision, embedding and reranker request, so a
+restart interrupts them briefly. The manager removes the container and
+creates it again, so its mounts and environment always match the
+configuration.
 
 In the UI: LiteLLM & HTTPS tab -> restart LiteLLM.
 
@@ -603,10 +605,8 @@ networks protected by a firewall in front.
 To enable it, tick the "open access" checkbox in the add or manage tab. It is
 available for chat, vision, embedding and reranker.
 
-Routing depends on the type:
-
-- chat/vision - through LiteLLM with a master-key rewrite
-- embedding/reranker - straight to the vLLM container
+Every open-access request goes through LiteLLM with a master-key rewrite. Only
+the inference endpoints are reachable behind the prefix.
 
 Endpoint: `https://<host>/open/<model>/v1/*`
 
@@ -650,12 +650,9 @@ Prerequisite: a DNS CNAME for the old hostname pointing at the GPU server.
    optionally an RPM limit
 3. Add the alias
 
-Routing depends on the type:
-
-- chat/vision - the alias gets a restricted virtual key (that one model only,
-  with spend tracking)
-- embedding/reranker - straight to the vLLM container, no virtual key, no RPM
-  limit
+The alias gets a restricted virtual key (that one model only, with spend
+tracking and an optional RPM limit). This works for chat, vision, embedding
+and reranker models alike.
 
 Caddy fetches a TLS certificate for the alias hostname automatically, which can
 take 15-90 seconds.
@@ -963,14 +960,20 @@ and who can use it.
 ### Mark a model
 
 1. Section 1: select the model and choose the mode.
-   - **Strict:** every output is marked, no exceptions. Use this unless you
-     need exceptions.
-   - **Managed:** every output is marked, exceptions through approved aliases
-     (below).
+   - **Strict:** every output is marked. vLLM enforces it, clients cannot opt
+     out, and requests with temperature 0 are raised to the temperature floor.
+     Choose this when marking has to be complete.
+   - **Managed:** output is marked without restricting operation. Requests
+     with temperature 0 stay possible and are then not marked, and approved
+     aliases can be exempt (below).
 2. Apply. A running model is restarted; the first marked model also creates
    the key profile.
 3. Check the table: the row has to read "marked" and, once requests have come
    in, show counters.
+
+Marking is optional. A model that should not be marked stays on **Off**, the
+default, and nothing else has to be configured for it. Switching a model back
+to Off is the same one step.
 
 The model needs vLLM 0.34 or later. On an older version the mode is refused
 with a pointer to the per-model vLLM version (section 15).
@@ -980,11 +983,11 @@ with a pointer to the per-model vLLM version (section 15).
 `marked 120 · skipped 0 · unmarked 4`
 
 - **marked:** requests that carry the watermark.
-- **skipped:** requests that should have been marked but could not be, almost
-  always because they were decoded greedily. Through LiteLLM the temperature
-  floor prevents this, so a growing number points at traffic that reaches the
-  container directly, or at a model whose own default temperature is 0. Give
-  such a model an alias with an explicit temperature.
+- **skipped:** requests that were decoded greedily (temperature 0) and
+  therefore carry no watermark. In Managed mode this is expected. In Strict
+  mode LiteLLM raises such requests to the floor, so a growing number points
+  at traffic that reaches the container directly, or at a model whose own
+  default temperature is 0.
 - **unmarked:** requests through an exempt alias. Expected in Managed mode.
 
 "Running WITHOUT watermark" means the container predates the setting or runs
@@ -1023,6 +1026,12 @@ predictable text carries too little signal.
 Start the detector again after adding a marked model or rotating the key; the
 button refreshes its configuration.
 
+Two values in section 5 decide the verdict: the significance level (default
+0.001, applied after correction across all keys and tokenizers) and the
+minimum number of scored tokens (default 50; shorter text gets "text too
+short"). A lower significance level means fewer false hits and more missed
+watermarks.
+
 ### Self-test and evidence
 
 Section 3. The self-test has the model write eight texts, checks that the
@@ -1039,6 +1048,8 @@ Section 4. Requires HTTPS.
 2. Create a detection key per requester. The limit is requests per minute;
    0 lifts it.
 3. Tick "publish detection over HTTPS".
+
+A request body may be up to 1 MB and the text up to 200,000 characters.
 
 ```bash
 curl -sS https://<host>/watermark/info
@@ -1084,6 +1095,6 @@ that was marked with it can no longer be recognised.
 | Mode refused: "needs vLLM v0.34.0 or later" | Model pinned to an older version | Raise the per-model vLLM version, pull the image |
 | 403 on an exempt alias | Key does not list the alias | Add the alias to the key's allowed models |
 | 503 "watermark policy unavailable" | LiteLLM cannot read the policy file | LiteLLM & HTTPS tab: restart LiteLLM |
-| `skipped` grows | Greedy requests reach the container | See "Read the counters" |
+| `skipped` grows on a Strict model | Greedy requests reach the container | See "Read the counters" |
 | Detector: target unavailable | Tokenizer not copied yet, or it needs custom code | Start the model once, then refresh the detector |
 | All LiteLLM requests fail after enabling marking | LiteLLM image too old for the callback | Use the current LiteLLM image (Updates tab) |

@@ -36,7 +36,9 @@ sudo bash install.sh --check  # check prerequisites only, change nothing
 
 The script checks the driver, Docker, the NVIDIA Container Toolkit and Python,
 creates the virtualenv and the systemd unit, and runs a firewall check on port
-7860. It installs into `/opt/gpu-llm-manager` and registers the service as
+7860. The image names it prints for `docker pull` are read from `manager.py`,
+and it writes no image versions into `config.json`, so the manager's built-in
+defaults are the single place where versions are maintained. It installs into `/opt/gpu-llm-manager` and registers the service as
 `gpu-llm-manager`.
 
 > **Installing over an existing deployment.** If `/opt/gpu-llm-manager` does
@@ -95,6 +97,11 @@ sudo systemctl enable gpu-llm-manager    # autostart on reboot
 sudo systemctl start gpu-llm-manager
 ```
 
+> **Service user:** this manual unit runs the manager as `root`. `install.sh`
+> writes the unit with the installing user (or `--user`) instead, who must be
+> in the `docker` group. Container management works either way; the MIG
+> operations call `nvidia-smi` to change GPU modes and need root.
+
 > **If you add security hardening:** `ProtectSystem=strict` makes the whole
 > file system read-only. Every writable path then has to be listed in
 > `ReadWritePaths` - **including the Docker socket**, because `connect()` on a
@@ -120,13 +127,14 @@ with no manual intervention. Follow it with
 # Base images:
 sudo docker pull vllm/vllm-openai:v0.35.0
 sudo docker pull vllm/vllm-omni:v0.34.0
-sudo docker pull ghcr.io/berriai/litellm-database:main-stable
+sudo docker pull ghcr.io/berriai/litellm:v1.113.1
+sudo docker pull ghcr.io/berriai/litellm-database:v1.113.1   # used once virtual keys exist
 sudo docker pull postgres:16-alpine
 sudo docker pull caddy:2.11.9
 
 # Monitoring images (optional, only if you want the Grafana stack):
-sudo docker pull prom/prometheus:v3.4.0
-sudo docker pull grafana/grafana:11.6.0
+sudo docker pull prom/prometheus:v3.16.0
+sudo docker pull grafana/grafana:13.4.0
 sudo docker pull nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-distroless
 
 # DCGM exporter prerequisite: the nvidia-dcgm service has to run on the host
@@ -181,14 +189,15 @@ the English strings come from `i18n/en.json` next to `manager.py`.
 ### First-run checklist
 
 1. **Set the HuggingFace token** (Settings) - required for gated models
-2. **Configure the image versions** (Updates):
+2. **Check the image versions** (Updates). The defaults are built into the
+   manager and apply as long as a field is left unchanged:
    - vLLM: `v0.35.0`
    - vLLM-Omni: `v0.34.0`
-   - LiteLLM: `main-stable`
+   - LiteLLM: `v1.113.1`
    - Caddy: `2.11.9`
 3. **Set up HTTPS** (LiteLLM & HTTPS) - hostname, e-mail, ACME server
 4. **Add the first model** (Add model)
-5. **Start LiteLLM** - the proxy for chat, vision and embedding
+5. **Start LiteLLM** - the proxy for chat, vision, embedding and rerankers
 6. **Create API keys** (API keys)
 7. **Optional: start monitoring** - Prometheus and Grafana for token usage,
    latency and GPU metrics
@@ -268,7 +277,7 @@ EOF
 | Caddy restart loop | Doubled `{{` in the Caddyfile | `sudo sed -i 's/{{/{/g; s/}}/}/g' /opt/gpu-llm-manager/Caddyfile && sudo docker restart caddy-proxy` |
 | LiteLLM auth errors | PostgreSQL password mismatch | Delete the PostgreSQL container and volume, clear `db_password`, restart the manager |
 | Virtual keys return 500 | LiteLLM without DATABASE_URL | Check `docker inspect litellm-proxy` - `DATABASE_URL` has to be set in Env |
-| Image "not found" | Wrong tag in `litellm_version` | `litellm_version` takes only the tag (e.g. `main-stable`), not the full image name |
+| Image "not found" | Wrong tag in `litellm_version` | `litellm_version` takes only the tag (e.g. `v1.113.1`), not the full image name |
 | `litellm-proxy:4000` unreachable | Manager runs on the host, not inside the Docker network | The manager uses the container IP (`_get_litellm_url()`) |
 | Model uses an old image | `image_override` set in config.json | In the manager: Manage -> clear the image override |
 | System hang after deleting a container | Docker network operations block in the kernel | BMC/IPMI reboot, then "Restore everything" |

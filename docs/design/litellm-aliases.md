@@ -79,6 +79,13 @@ the repetitions that are legitimate while working through a problem.
 Alias names must be unique among themselves, against all model names and
 against other models' aliases. A violation is rejected on save.
 
+## Watermark exceptions
+
+An alias may carry `watermark: false`. On a model in Managed marking mode this
+turns the alias into an explicit exception: its output is not watermarked, and
+only keys that list the alias by name may call it. On any other model the key
+is rejected when saving. See [watermarking.md](watermarking.md).
+
 ## Security
 
 No new security aspects: aliases are additional names on existing backends in

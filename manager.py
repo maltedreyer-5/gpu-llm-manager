@@ -19,13 +19,14 @@ Security features:
 - Standard Gradio session management
 
 Runs on any Linux host with NVIDIA GPUs.
-Version: 1.1.0
+Version: 1.2.0
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 import gradio as gr
 import docker
+import hashlib
 import json
 import yaml
 import os
@@ -1402,6 +1403,7 @@ class ModelConfig:
     open_access: bool = False        # Open-access route /open/<n>/v1/* (any bearer key)
     deploy_config: str = ""          # vLLM-Omni deploy config (e.g. "qwen3_tts")
     trust_remote_code: bool = False  # --trust-remote-code (security risk! only for models with custom code)
+    watermark_mode: str = "off"      # Marking of AI-generated output: off | strict | managed
     is_omni: bool = False            # Superseded by model_type; read for config compatibility
     status: str = "stopped"
     container_id: Optional[str] = None
@@ -1462,6 +1464,22 @@ class AppConfig:
     grafana_version: str = "11.6.0"
     alias_hostnames: List[dict] = field(default_factory=list)  # [{hostname, model, virtual_key, rpm_limit}]
     consistency_ignore: List[str] = field(default_factory=list)  # Container names the consistency tab ignores as "known external"
+    # Marking of AI-generated content. Which models are marked is a per-model
+    # setting (ModelConfig.watermark_mode); these are the shared parts.
+    # Profiles: [{id, key, algorithm, context_width, created_at, retired_at, models}]
+    watermark_profiles: List[dict] = field(default_factory=list)
+    watermark_active_profile: str = ""           # id of the profile used for generation
+    watermark_min_temperature: float = 0.3       # lower bound enforced for marked models
+    watermark_operator_name: str = ""            # shown in headers, detector answers and /watermark/info
+    watermark_contact: str = ""                  # how to request a detection key
+    watermark_significance: float = 0.001        # significance level after correction
+    watermark_min_tokens: int = 50               # below: verdict "too_short"
+    watermark_detection_rpm: int = 30            # default rate limit per detection key
+    watermark_detection_public: bool = False     # publish /watermark/detect through Caddy
+    watermark_debug_secret: str = field(default_factory=lambda: secrets.token_hex(16))
+    # Detection keys: [{name, key, contact, rpm_limit (0 = unlimited), created_at}]
+    detection_keys: List[dict] = field(default_factory=list)
+    watermark_selftests: List[dict] = field(default_factory=list)
     
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1632,6 +1650,856 @@ def evaluate_version_rules(model, version: str = "") -> List[str]:
         except Exception:
             continue
     return warnings
+
+
+# =============================================================================
+# Marking of AI-generated content (text watermark, audio watermark, detection)
+# =============================================================================
+# Text: vLLM embeds a statistical watermark while sampling (--watermark-config).
+# Audio: vLLM-Omni marks generated audio as post-processing (AudioSeal).
+#
+# A model carries ONE setting, `watermark_mode`:
+#   off      - nothing is marked
+#   strict   - vLLM itself enforces the watermark; a client cannot opt out and
+#              there are no exceptions
+#   managed  - marked by default; an alias with `watermark: false` is an
+#              explicit exception that only keys naming that alias may use
+# Everything else (flags, policy file, detector targets) is derived from it.
+
+WATERMARK_TEXT_TYPES = ("chat", "vision")
+WATERMARK_AUDIO_TYPES = ("tts",)
+WATERMARK_MODES = ("off", "strict", "managed")
+# First vLLM / vLLM-Omni release that has everything the manager configures
+# (`enforce` and `key_file` for text, the modality config for audio).
+WATERMARK_MIN_VLLM_VERSION = "v0.34.0"
+WATERMARK_KEY_MOUNT_DIR = "/run/watermark"
+WATERMARK_DIR = CONFIG_DIR / "watermark"
+WATERMARK_DETECTOR_CONTAINER = "watermark-detector"
+WATERMARK_DETECTOR_PORT = 9000
+WATERMARK_ROUTE_HEADER = "X-LLM-Manager-Route"
+
+# Text algorithms the manager can configure, with the detector class vLLM ships
+# for each. vLLM implements Gumbel-max today; an algorithm added upstream (for
+# example SynthID-Text) becomes available by adding one entry here.
+WATERMARK_ALGORITHMS: Dict[str, dict] = {
+    "gumbel": {"label": "Gumbel-max", "detector_class": "GumbelWatermarkDetector"},
+}
+WATERMARK_DEFAULT_ALGORITHM = "gumbel"
+WATERMARK_AUDIO_CONFIG = {"modalities": {"audio": {"algorithm": "audioseal"}}, "strict": True}
+
+# Files that make up a tokenizer. They are copied next to the detector so that
+# old text stays verifiable after the model cache has been cleaned.
+WATERMARK_TOKENIZER_FILES = (
+    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+    "added_tokens.json", "vocab.json", "vocab.txt", "merges.txt",
+    "tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "config.json",
+)
+
+WATERMARK_SELFTEST_PROMPTS = (
+    "Beschreibe in etwa 200 Wörtern einen Spaziergang durch eine alte Hafenstadt am frühen Morgen.",
+    "Erkläre in etwa 200 Wörtern, warum Bibliotheken auch im digitalen Zeitalter wichtig bleiben.",
+    "Schreibe eine kurze Geschichte von etwa 200 Wörtern über eine verlorene Taschenuhr.",
+    "Erläutere in etwa 200 Wörtern, wie ein Gezeitenkraftwerk funktioniert.",
+    "Describe in about 200 words a market square on a rainy autumn afternoon.",
+    "Explain in about 200 words why cities plant trees along their streets.",
+    "Write a short story of about 200 words about a lighthouse keeper and a stray dog.",
+    "Explain in about 200 words how a sourdough starter works.",
+)
+
+# Human-written reference texts for the false-positive side of the self-test.
+WATERMARK_REFERENCE_TEXTS = (
+    "Der Wochenmarkt beginnt lange, bevor die ersten Kunden kommen. Gegen fünf Uhr rollen die Lieferwagen auf den "
+    "Platz, und die Händler bauen im Licht der Laternen ihre Stände auf. Kisten mit Äpfeln werden gestapelt, Planen "
+    "gespannt, Waagen geprüft. Wer hier seit Jahren verkauft, kennt seine Nachbarn und deren Gewohnheiten genau. Man "
+    "hilft sich mit Wechselgeld aus, leiht sich einen Hammer und tauscht Neuigkeiten. Erst wenn der Kaffee aus der "
+    "Thermoskanne getrunken ist und die Sonne über die Dächer steigt, beginnt der eigentliche Handel. Dann wird es "
+    "laut, und die Ruhe des frühen Morgens ist bis zum nächsten Markttag vergessen.",
+    "Eine Brücke zu unterhalten ist eine Aufgabe ohne Ende. Sobald der Anstrich an einem Ende fertig ist, zeigen sich "
+    "am anderen die ersten Roststellen. Die Arbeiter kennen jede Niete und jeden Träger, sie wissen, wo sich das "
+    "Wasser sammelt und wo der Wind besonders stark angreift. Bei Frost dehnt sich das Material anders als im Sommer, "
+    "und die Fugen müssen dem folgen können. Regelmäßig klopfen Prüfer die Bauteile ab und hören auf den Klang. Ein "
+    "dumpfer Ton verrät oft mehr als jedes Messgerät. So bleibt ein Bauwerk über Generationen sicher, obwohl kaum "
+    "jemand bemerkt, wie viel Sorgfalt dafür täglich nötig ist.",
+    "Wer zum ersten Mal ein Instrument stimmt, hört zunächst nur ein Durcheinander. Zwei Töne liegen nah beieinander, "
+    "und zwischen ihnen entsteht ein langsames Schweben. Je näher sie sich kommen, desto ruhiger wird dieses Schweben, "
+    "bis es schließlich ganz verschwindet. Dieser Augenblick ist leicht zu überhören und schwer zu vergessen. Geübte "
+    "Musiker brauchen dafür kein Gerät, sie verlassen sich auf ihr Gehör und auf die Erfahrung vieler Proben. Das "
+    "Stimmen ist deshalb mehr als eine Vorbereitung. Es ist die erste gemeinsame Handlung eines Ensembles, noch bevor "
+    "ein einziger Takt gespielt wurde.",
+    "The ferry leaves the island twice a day, and everything on the island is arranged around those two departures. "
+    "Shops open after the morning boat has unloaded the bread and the newspapers. The school bell rings once the "
+    "teachers have walked up from the pier. In winter the crossing can be cancelled without warning, and then the "
+    "island simply waits. People check the sky, the flag on the harbour wall, and the colour of the water. Nobody "
+    "complains much. A cancelled boat means a quiet evening, a longer conversation at the counter, and a shelf that "
+    "stays empty until the wind decides otherwise.",
+    "Repairing an old clock is mostly a matter of patience. The watchmaker removes the hands first, then the dial, "
+    "and lays every screw on a cloth in the order it came out. Dust and dried oil are the usual culprits, far more "
+    "often than a broken part. Each wheel is cleaned, inspected under a lens, and set back into place. When the "
+    "movement finally starts to tick, the work is still not finished. The clock has to run for several days on the "
+    "bench, and it is compared against a reference every morning. Only then is it returned to its owner, usually "
+    "with a short note about how to wind it.",
+    "A good trail is built to be forgotten. Walkers should notice the valley, the light and the weather, not the "
+    "path under their boots. To achieve that, the crew studies how water moves across the slope long before the "
+    "first stone is set. Drains are placed where the ground is wettest, and steps are cut only where the gradient "
+    "leaves no choice. Local rock is preferred because it weathers at the same pace as its surroundings. After a "
+    "few seasons, moss covers the edges and the work disappears into the hillside. The best compliment a trail "
+    "builder can receive is that nobody thought about the trail at all.",
+)
+
+
+def watermark_mode(model) -> str:
+    """Effective marking mode of a model: 'off', 'strict' or 'managed'.
+
+    Text models (chat, vision) support both modes. Audio models (tts) only
+    support 'strict', because nothing sits between the client and the
+    container that could grant exceptions.
+    """
+    mode = getattr(model, "watermark_mode", "off") or "off"
+    mtype = getattr(model, "model_type", "")
+    if mtype in WATERMARK_TEXT_TYPES and mode in ("strict", "managed"):
+        return mode
+    if mtype in WATERMARK_AUDIO_TYPES and mode == "strict":
+        return "strict"
+    return "off"
+
+
+def active_watermark_profile(app_config) -> Optional[dict]:
+    """The key profile used for generation, or None if there is none yet."""
+    if not app_config:
+        return None
+    for profile in getattr(app_config, "watermark_profiles", None) or []:
+        if profile.get("id") == app_config.watermark_active_profile and not profile.get("retired_at"):
+            return profile
+    return None
+
+
+def create_watermark_profile(app_config, algorithm: str = WATERMARK_DEFAULT_ALGORITHM) -> dict:
+    """Creates a new key profile and makes it the active one.
+
+    Profiles are immutable: a change of key or algorithm is always a new
+    profile. Retired profiles stay in the list so that text generated with
+    them remains verifiable.
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    for profile in app_config.watermark_profiles:
+        if not profile.get("retired_at"):
+            profile["retired_at"] = now
+    profile = {
+        "id": f"wm-{datetime.now():%Y%m%d}-{secrets.token_hex(2)}",
+        "key": secrets.randbits(63),
+        "algorithm": algorithm,
+        "context_width": 4,
+        "created_at": now,
+        "retired_at": None,
+        "models": [],
+    }
+    app_config.watermark_profiles.append(profile)
+    app_config.watermark_active_profile = profile["id"]
+    return profile
+
+
+def model_watermark_active(model, app_config) -> bool:
+    """True if text output of this model is watermarked."""
+    return (getattr(model, "model_type", "") in WATERMARK_TEXT_TYPES
+            and watermark_mode(model) != "off"
+            and active_watermark_profile(app_config) is not None)
+
+
+def model_audio_watermark_active(model) -> bool:
+    """True if audio output of this model is watermarked."""
+    return getattr(model, "model_type", "") in WATERMARK_AUDIO_TYPES and watermark_mode(model) == "strict"
+
+
+def any_text_watermark_configured(models, app_config) -> bool:
+    return any(model_watermark_active(m, app_config) for m in models)
+
+
+def watermark_key_path(profile: dict) -> Path:
+    return WATERMARK_DIR / "keys" / f"{profile['id']}.key"
+
+
+def write_watermark_key_file(profile: dict) -> Path:
+    """Writes the key of a profile to its own file (0600) and returns the path.
+
+    vLLM reads the key from this file (`key_file`), so the key never appears
+    in the container command. The file name carries the profile id: after a
+    rotation the command differs and the consistency tab shows the drift.
+    """
+    path = watermark_key_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    content = f"{int(profile['key'])}\n"
+    if not path.exists() or path.read_text() != content:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+    os.chmod(path, 0o600)
+    return path
+
+
+def _version_tuple(tag: str) -> Optional[Tuple[int, int, int]]:
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", tag or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def watermark_image_check(resolved) -> Tuple[str, str]:
+    """Checks whether an image can watermark. Returns (level, message).
+
+    level is '' (fine), 'block' (known to be too old) or 'warn' (cannot be
+    judged: image override or a tag that is not a version).
+    """
+    if getattr(resolved, "source", "") == "override":
+        return "warn", ("Image-Override gesetzt: Version nicht prüfbar. Das Image muss "
+                        f"Wasserzeichen unterstützen (ab {WATERMARK_MIN_VLLM_VERSION}).")
+    have = _version_tuple(_image_tag(getattr(resolved, "base_image", "") or getattr(resolved, "image", "")))
+    if have is None:
+        return "warn", (f"Image-Tag ist keine Versionsnummer: Wasserzeichen-Unterstützung "
+                        f"(ab {WATERMARK_MIN_VLLM_VERSION}) nicht prüfbar.")
+    if have < _version_tuple(WATERMARK_MIN_VLLM_VERSION):
+        return "block", (f"Kennzeichnung braucht vLLM ab {WATERMARK_MIN_VLLM_VERSION}. "
+                         f"Bitte die vLLM-Version des Modells anheben.")
+    return "", ""
+
+
+def validate_watermark_settings(model, app_config) -> str:
+    """Checks the marking settings of a model. Returns '' or the reason to reject.
+
+    Everything that would silently switch the watermark off is rejected here,
+    so that what the overview shows is what actually happens.
+    """
+    requested = getattr(model, "watermark_mode", "off") or "off"
+    mtype = getattr(model, "model_type", "")
+    extra_args = getattr(model, "extra_args", "") or ""
+    if requested not in WATERMARK_MODES:
+        return f"Unbekannter Kennzeichnungs-Modus: {requested}"
+    if "--watermark-config" in extra_args:
+        return ("`--watermark-config` wird vom Manager verwaltet. Bitte aus den Extra-Argumenten "
+                "entfernen und den Modus im Tab Kennzeichnung wählen.")
+    if requested != "off":
+        if mtype in WATERMARK_AUDIO_TYPES:
+            if requested == "managed":
+                return ("Audio-Modelle unterstützen nur den Modus Strikt: "
+                        "Ausnahmen lassen sich für Direkt-Routen nicht durchsetzen.")
+        elif mtype not in WATERMARK_TEXT_TYPES:
+            return "Kennzeichnung ist nur für Chat-, Vision- und TTS-Modelle möglich."
+    marked_text = requested != "off" and mtype in WATERMARK_TEXT_TYPES
+    if marked_text and "--speculative-config" in extra_args:
+        return ("Spekulatives Decoding (`--speculative-config`) lässt sich nicht mit dem "
+                "Gumbel-Wasserzeichen kombinieren. Bitte eines von beiden abschalten.")
+
+    aliases, alias_err = parse_litellm_aliases(getattr(model, "litellm_aliases", ""))
+    if alias_err:
+        return ""  # reported by the alias validation
+    for alias in aliases:
+        name = alias["name"]
+        exempt = alias.get("watermark") is False
+        extra_body = alias.get("extra_body") or {}
+        params = alias.get("params") or {}
+        if "watermarking" in extra_body or "watermarking" in params:
+            return (f"Alias '{name}': `watermarking` darf nicht direkt gesetzt werden. "
+                    f"Für eine Ausnahme `watermark: false` am Alias verwenden.")
+        if exempt and requested != "managed":
+            return (f"Alias '{name}': `watermark: false` ist nur möglich, wenn das Modell im "
+                    f"Modus Verwaltet läuft.")
+        if exempt and name == model.name:
+            return (f"Alias '{name}': Der Alias mit dem Namen des Modells kann keine Ausnahme sein. "
+                    f"Bitte einen eigenen Namen wählen, zum Beispiel '{name}-agent'.")
+        if marked_text and not exempt and _disables_sampling(params, extra_body):
+            return (f"Alias '{name}': temperature 0, top_k 1 oder Beam Search schalten das "
+                    f"Wasserzeichen ab. Sampling ändern oder `watermark: false` setzen.")
+    if marked_text:
+        try:
+            extra = yaml.safe_load(getattr(model, "litellm_extra", "") or "") or {}
+        except yaml.YAMLError:
+            extra = {}
+        if isinstance(extra, dict):
+            body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
+            if "watermarking" in extra or "watermarking" in body:
+                return "LiteLLM Extra: `watermarking` darf nicht direkt gesetzt werden."
+            if _disables_sampling(extra, body):
+                return ("LiteLLM Extra: temperature 0, top_k 1 oder Beam Search schalten das "
+                        "Wasserzeichen ab.")
+    return ""
+
+
+def _disables_sampling(params: dict, extra_body: dict) -> bool:
+    """True if a parameter bundle forces decoding that cannot carry a watermark."""
+    for scope in (params or {}, extra_body or {}):
+        temp = scope.get("temperature")
+        if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp == 0:
+            return True
+        if scope.get("top_k") == 1 or scope.get("use_beam_search") is True:
+            return True
+    return False
+
+
+def watermark_alias_modes(model, app_config) -> List[Tuple[str, str]]:
+    """(public name, mode) for a model and each of its aliases.
+
+    mode is 'strict', 'managed', 'exempt' or 'off'. 'exempt' is an alias of a
+    managed model that carries `watermark: false`.
+    """
+    base = watermark_mode(model) if model_watermark_active(model, app_config) else "off"
+    names = [(model.name, base)]
+    aliases, err = parse_litellm_aliases(getattr(model, "litellm_aliases", ""))
+    if err:
+        return names
+    for alias in aliases:
+        if alias["name"] == model.name:
+            continue
+        exempt = base == "managed" and alias.get("watermark") is False
+        names.append((alias["name"], "exempt" if exempt else base))
+    return names
+
+
+def generate_watermark_policy(models, app_config) -> dict:
+    """Builds the policy the LiteLLM callback enforces. Pure function, no keys.
+
+    Lists every running text model that is routed through LiteLLM, with one
+    entry per public name (model and aliases).
+    """
+    entries: Dict[str, dict] = {}
+    profile = active_watermark_profile(app_config)
+    for model in models:
+        if model.status != "running" or model.model_type not in WATERMARK_TEXT_TYPES:
+            continue
+        if not MODEL_TYPE_DEFAULTS.get(model.model_type, {}).get("litellm_routing", False):
+            continue
+        for name, mode in watermark_alias_modes(model, app_config):
+            marked = mode in ("strict", "managed")
+            entries[name] = {"base": model.name, "mode": mode,
+                             "profile": profile["id"] if (marked and profile) else None}
+    return {
+        "version": 1,
+        "min_temperature": float(getattr(app_config, "watermark_min_temperature", 0.3) or 0.0),
+        "operator": getattr(app_config, "watermark_operator_name", "") or "",
+        "models": entries,
+    }
+
+
+def _write_if_changed(path: Path, content: str, mode: int = 0o644, atomic: bool = False) -> bool:
+    """Writes a text file only when its content differs. Returns True if written.
+
+    atomic=True replaces the file (safe for directory mounts); atomic=False
+    rewrites it in place, which a single-file bind mount requires.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.exists() and path.read_text(encoding="utf-8") == content:
+            return False
+    except OSError:
+        pass
+    if atomic:
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    else:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+    os.chmod(path, mode)
+    return True
+
+
+def _safe_file_name(name: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_.-]", "_", name)
+
+
+def _hf_snapshot_dir(hf_model_id: str) -> Optional[Path]:
+    """Newest snapshot directory of a model in the manager's HF cache, or None."""
+    base = HF_CACHE_DIR / "hub" / f"models--{hf_model_id.replace('/', '--')}" / "snapshots"
+    try:
+        snaps = [p for p in base.iterdir() if p.is_dir()]
+    except OSError:
+        return None
+    return max(snaps, key=lambda p: p.stat().st_mtime) if snaps else None
+
+
+def watermark_tokenizer_dir(model_name: str) -> Path:
+    return WATERMARK_DIR / "detector" / "tokenizers" / _safe_file_name(model_name)
+
+
+def preserve_tokenizer(model) -> bool:
+    """Copies the tokenizer files of a model next to the detector.
+
+    Detection needs the tokenizer the text was generated with. Keeping a copy
+    makes detection independent of the model cache, which may be cleaned or
+    updated. Returns True if a usable copy exists afterwards.
+    """
+    dst = watermark_tokenizer_dir(model.name)
+    if (dst / "digest.txt").exists():
+        return True
+    snap = _hf_snapshot_dir(model.hf_model_id)
+    if snap is None:
+        return False
+    found = []
+    for fname in WATERMARK_TOKENIZER_FILES:
+        src = snap / fname
+        try:
+            if src.is_file() and src.stat().st_size <= 64 * 1024 * 1024:
+                found.append((fname, src))
+        except OSError:
+            continue
+    if not any(name != "config.json" and name != "tokenizer_config.json" for name, _ in found):
+        return False
+    dst.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    for fname, src in sorted(found):
+        data = src.read_bytes()
+        (dst / fname).write_bytes(data)
+        if fname != "config.json":
+            digest.update(fname.encode() + b"\0" + data)
+    (dst / "digest.txt").write_text(digest.hexdigest())
+    return True
+
+
+def generate_detector_config(models, app_config) -> dict:
+    """Builds the detector configuration. It contains the keys (file mode 0600).
+
+    One target per (model, profile) the model was ever served with. The
+    detector merges targets that share tokenizer and profile into one test,
+    which keeps the number of statistical tests - and the correction for
+    them - small.
+    """
+    targets = []
+    for profile in getattr(app_config, "watermark_profiles", None) or []:
+        algo = WATERMARK_ALGORITHMS.get(profile.get("algorithm", ""))
+        if not algo:
+            continue
+        for name in profile.get("models") or []:
+            tdir = watermark_tokenizer_dir(name)
+            try:
+                digest = (tdir / "digest.txt").read_text().strip()
+            except OSError:
+                continue
+            targets.append({
+                "model": name, "profile": profile["id"], "key": int(profile["key"]),
+                "detector_class": algo["detector_class"],
+                "context_width": int(profile.get("context_width", 4)),
+                "tokenizer_dir": f"/app/wm/tokenizers/{tdir.name}",
+                "tokenizer_digest": digest,
+            })
+    key_limits = {}
+    for entry in getattr(app_config, "detection_keys", None) or []:
+        digest = hashlib.sha256(str(entry.get("key", "")).encode()).hexdigest()
+        key_limits[digest] = int(entry.get("rpm_limit", app_config.watermark_detection_rpm) or 0)
+    return {
+        "significance": float(app_config.watermark_significance),
+        "min_tokens": int(app_config.watermark_min_tokens),
+        "rpm": int(app_config.watermark_detection_rpm),
+        "max_chars": 200000,
+        "operator": app_config.watermark_operator_name or "",
+        "contact": app_config.watermark_contact or "",
+        "debug_secret": app_config.watermark_debug_secret,
+        "key_limits": key_limits,
+        "targets": targets,
+    }
+
+
+def write_watermark_runtime_files(models, app_config) -> None:
+    """Writes policy, LiteLLM callback, detector program and detector config.
+
+    Called whenever the LiteLLM configuration is regenerated. The policy is a
+    directory-mounted file and is replaced atomically; the callback is a
+    single-file mount and is rewritten in place.
+    """
+    litellm_dir = WATERMARK_DIR / "litellm"
+    _write_if_changed(litellm_dir / "watermark_policy.py", WATERMARK_LITELLM_CALLBACK)
+    policy = generate_watermark_policy(models, app_config)
+    _write_if_changed(litellm_dir / "policy.json",
+                      json.dumps(policy, indent=1, sort_keys=True), atomic=True)
+    detector_dir = WATERMARK_DIR / "detector"
+    _write_if_changed(detector_dir / "wm_detector.py", WATERMARK_DETECTOR_SERVER, atomic=True)
+    for model in models:
+        if model_watermark_active(model, app_config):
+            preserve_tokenizer(model)
+    _write_if_changed(detector_dir / "detector.json",
+                      json.dumps(generate_detector_config(models, app_config), indent=1, sort_keys=True),
+                      mode=0o600, atomic=True)
+
+
+def parse_watermark_counters(metrics_text: str) -> Dict[str, int]:
+    """Sums vllm:watermark_requests_total per status from a /metrics payload."""
+    counts: Dict[str, int] = {}
+    for line in metrics_text.splitlines():
+        if not line.startswith("vllm:watermark_requests_total{"):
+            continue
+        m = re.search(r'status="([a-z_]+)"[^}]*}\s+([0-9.eE+-]+)', line)
+        if m:
+            counts[m.group(1)] = counts.get(m.group(1), 0) + int(float(m.group(2)))
+    return counts
+
+
+# -----------------------------------------------------------------------------
+# Program that runs INSIDE the LiteLLM container (mounted as watermark_policy.py).
+# Kept as a string so the manager stays a single file. CI compiles it.
+# -----------------------------------------------------------------------------
+WATERMARK_LITELLM_CALLBACK = r'''"""Watermark policy for the LiteLLM proxy.
+
+Generated by GPU LLM Manager - do not edit, it is overwritten.
+
+What it does for every text generation request:
+  * removes a client-supplied `watermarking` field (clients never decide)
+  * marked models: keeps sampling in a range that can carry a watermark
+  * exempt aliases: lets only keys through that name the alias explicitly
+  * open-access route: restricts the request to the model of that route
+  * adds x-ai-* response headers
+It fails closed: without a readable policy, generation requests get 503.
+"""
+import json
+import os
+import time
+
+from fastapi import HTTPException
+from litellm.integrations.custom_logger import CustomLogger
+
+POLICY_FILE = os.environ.get("WM_POLICY_FILE", "/app/wm_policy/policy.json")
+ROUTE_HEADER = "x-llm-manager-route"
+NON_GENERATIVE = {
+    "embeddings", "aembedding", "embedding", "rerank", "arerank", "moderation",
+    "amoderation", "audio_transcription", "atranscription", "transcription",
+}
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _scopes(data):
+    scopes = [data]
+    body = data.get("extra_body")
+    if isinstance(body, dict):
+        scopes.append(body)
+        nested = body.get("extra_body")
+        if isinstance(nested, dict):
+            scopes.append(nested)
+    return scopes
+
+
+def strip_client_opt_out(data):
+    for scope in _scopes(data):
+        scope.pop("watermarking", None)
+
+
+def guard_sampling(data, min_temperature):
+    """Keeps decoding random enough to carry a watermark."""
+    for scope in _scopes(data):
+        temp = scope.get("temperature")
+        if _is_number(temp) and temp < min_temperature:
+            scope["temperature"] = min_temperature
+        top_k = scope.get("top_k")
+        if _is_number(top_k) and 0 < top_k < 2:
+            scope.pop("top_k", None)
+        if scope.get("use_beam_search"):
+            scope.pop("use_beam_search", None)
+
+
+def request_headers(data):
+    request = data.get("proxy_server_request")
+    headers = request.get("headers") if isinstance(request, dict) else None
+    if not isinstance(headers, dict):
+        return {}
+    return {str(k).lower(): str(v) for k, v in headers.items()}
+
+
+def may_use_exempt_alias(user_api_key_dict, name):
+    """Only the proxy admin and keys that list the alias by name may use it."""
+    role = getattr(user_api_key_dict, "user_role", None)
+    role = getattr(role, "value", role)
+    if role == "proxy_admin":
+        return True
+    models = getattr(user_api_key_dict, "models", None) or []
+    return name in list(models)
+
+
+def _metadata(data):
+    for key in ("metadata", "litellm_metadata"):
+        if isinstance(data.get(key), dict):
+            return data[key]
+    return None
+
+
+class WatermarkPolicy(CustomLogger):
+    def __init__(self):
+        super().__init__()
+        self._policy = None
+        self._mtime = None
+        self._checked = 0.0
+
+    def load_policy(self):
+        now = time.monotonic()
+        if self._policy is not None and now - self._checked < 2.0:
+            return self._policy
+        self._checked = now
+        try:
+            mtime = os.stat(POLICY_FILE).st_mtime_ns
+            if self._policy is None or mtime != self._mtime:
+                with open(POLICY_FILE, encoding="utf-8") as handle:
+                    policy = json.load(handle)
+                if not isinstance(policy.get("models"), dict):
+                    raise ValueError("policy has no model table")
+                self._policy, self._mtime = policy, mtime
+        except Exception as exc:  # fail closed
+            print("[watermark-policy] cannot load %s: %s" % (POLICY_FILE, exc), flush=True)
+            self._policy, self._mtime = None, None
+        return self._policy
+
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        if call_type in NON_GENERATIVE or not isinstance(data, dict):
+            return data
+        policy = self.load_policy()
+        if policy is None:
+            raise HTTPException(status_code=503, detail="watermark policy unavailable")
+        name = data.get("model")
+        entry = policy["models"].get(name) if isinstance(name, str) else None
+        route = request_headers(data).get(ROUTE_HEADER, "")
+        if route.startswith("open:"):
+            open_model = route[5:]
+            if entry is None or entry.get("base") != open_model or entry.get("mode") == "exempt":
+                raise HTTPException(
+                    status_code=403,
+                    detail="this open-access route serves model '%s' only" % open_model)
+        if entry is None:
+            return data
+        strip_client_opt_out(data)
+        mode = entry.get("mode")
+        if mode in ("strict", "managed"):
+            guard_sampling(data, float(policy.get("min_temperature") or 0.0))
+        elif mode == "exempt":
+            if not may_use_exempt_alias(user_api_key_dict, name):
+                raise HTTPException(
+                    status_code=403,
+                    detail="model '%s' is not watermarked and needs a key that lists it explicitly" % name)
+        meta = _metadata(data)
+        if meta is not None:
+            meta["wm_public_model"] = name
+        return data
+
+    async def async_post_call_response_headers_hook(
+            self, data, user_api_key_dict, response, request_headers=None, litellm_call_info=None):
+        try:
+            policy = self.load_policy()
+            if policy is None or not isinstance(data, dict):
+                return None
+            meta = _metadata(data) or {}
+            name = meta.get("wm_public_model") or meta.get("model_group") or data.get("model")
+            entry = policy["models"].get(name) if isinstance(name, str) else None
+            if entry is None:
+                return None
+            marked = entry.get("mode") in ("strict", "managed")
+            headers = {"x-ai-generated": "true", "x-ai-watermarked": "true" if marked else "false"}
+            if marked and entry.get("profile"):
+                headers["x-ai-watermark-profile"] = str(entry["profile"])
+            if policy.get("operator"):
+                headers["x-ai-provider"] = str(policy["operator"])
+            return headers
+        except Exception:
+            return None
+
+
+proxy_handler_instance = WatermarkPolicy()
+'''
+
+
+# -----------------------------------------------------------------------------
+# Program that runs INSIDE the detector container (a vLLM image without GPU).
+# -----------------------------------------------------------------------------
+WATERMARK_DETECTOR_SERVER = r'''"""Watermark detection service.
+
+Generated by GPU LLM Manager - do not edit, it is overwritten.
+
+POST /detect  {"text": "...", "model": "<optional>"}  ->  verdict
+GET  /health
+
+A statistical test: every (tokenizer, key profile) pair is one test and the
+p-values are Bonferroni-corrected. Submitted text is never logged.
+"""
+import argparse
+import hashlib
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+NOTE = ("Statistical test. 'not_detected' does not mean that a text was written by a human: "
+        "short, edited or low-entropy text may carry too little signal.")
+
+STATE = {"config": {}, "tests": [], "failed": [], "hits": {}, "lock": threading.Lock()}
+
+
+def load(config):
+    from transformers import AutoTokenizer
+    from vllm.v1 import watermarking
+
+    tests, failed, tokenizers = {}, [], {}
+    for target in config.get("targets", []):
+        ident = (target["tokenizer_digest"], target["profile"])
+        try:
+            if ident in tests:
+                tests[ident]["models"].append(target["model"])
+                continue
+            digest = target["tokenizer_digest"]
+            if digest not in tokenizers:
+                tokenizers[digest] = AutoTokenizer.from_pretrained(
+                    target["tokenizer_dir"], local_files_only=True)
+            detector_class = getattr(watermarking, target["detector_class"])
+            detector = detector_class(
+                key=int(target["key"]),
+                context_width=int(target.get("context_width", 4)),
+                p_value_threshold=float(config["significance"]))
+            tests[ident] = {"models": [target["model"]], "profile": target["profile"],
+                            "tokenizer": tokenizers[digest], "detector": detector}
+        except Exception as exc:
+            failed.append({"model": target.get("model"), "profile": target.get("profile"),
+                           "error": "%s: %s" % (type(exc).__name__, exc)})
+            print("[detector] target %s/%s unavailable: %s"
+                  % (target.get("model"), target.get("profile"), exc), flush=True)
+    return list(tests.values()), failed
+
+
+def detect(text, model=None):
+    config = STATE["config"]
+    tests = [t for t in STATE["tests"] if model is None or model in t["models"]]
+    if not tests:
+        return {"verdict": "no_target", "tests": 0, "note": NOTE}
+    results = []
+    for test in tests:
+        token_ids = test["tokenizer"].encode(text, add_special_tokens=False)
+        outcome = test["detector"].detect(token_ids)
+        results.append({"models": test["models"], "profile": test["profile"],
+                        "tokens_scored": int(outcome.num_scored_tokens),
+                        "p_value": float(outcome.p_value)})
+    count = len(results)
+    for result in results:
+        result["p_value_adjusted"] = min(1.0, result["p_value"] * count)
+    best = min(results, key=lambda r: r["p_value_adjusted"])
+    if best["tokens_scored"] < int(config["min_tokens"]):
+        verdict = "too_short"
+    elif best["p_value_adjusted"] < float(config["significance"]):
+        verdict = "watermarked"
+    else:
+        verdict = "not_detected"
+    return {
+        "verdict": verdict,
+        "p_value_adjusted": best["p_value_adjusted"],
+        "significance": float(config["significance"]),
+        "tests": count,
+        "best_match": {"models": best["models"], "profile": best["profile"],
+                       "tokens_scored": best["tokens_scored"]},
+        "operator": config.get("operator", ""),
+        "note": NOTE,
+        "_all": results,
+    }
+
+
+def allowed(bearer):
+    """Sliding-window rate limit per bearer token. 0 means unlimited."""
+    config = STATE["config"]
+    digest = hashlib.sha256(bearer.encode()).hexdigest()
+    limit = config.get("key_limits", {}).get(digest, int(config.get("rpm", 30)))
+    if limit <= 0:
+        return True, 0
+    now = time.monotonic()
+    with STATE["lock"]:
+        hits = [t for t in STATE["hits"].get(digest, []) if now - t < 60.0]
+        if len(hits) >= limit:
+            STATE["hits"][digest] = hits
+            return False, int(60 - (now - hits[0])) + 1
+        hits.append(now)
+        STATE["hits"][digest] = hits
+    return True, 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "watermark-detector"
+
+    def log_message(self, fmt, *args):  # request lines are logged explicitly below
+        return
+
+    def reply(self, status, payload, headers=None):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/info":
+            config = STATE["config"]
+            return self.reply(200, {
+                "operator": config.get("operator", ""),
+                "detection_endpoint": "/watermark/detect",
+                "how_to_get_a_key": config.get("contact", ""),
+                "method": "statistical text watermark (vLLM), tested per tokenizer and key profile",
+                "note": NOTE})
+        if path != "/health":
+            return self.reply(404, {"error": "not found"})
+        tests = [{"models": t["models"], "profile": t["profile"]} for t in STATE["tests"]]
+        self.reply(200, {"status": "ok", "tests": tests, "unavailable": STATE["failed"]})
+
+    def do_POST(self):
+        started = time.monotonic()
+        url = urlparse(self.path)
+        if url.path not in ("/detect", "/watermark/detect"):
+            return self.reply(404, {"error": "not found"})
+        config = STATE["config"]
+        secret = self.headers.get("X-WM-Debug-Secret", "")
+        trusted = bool(secret) and secret == config.get("debug_secret")
+        bearer = self.headers.get("Authorization", "")
+        if not trusted:
+            ok, retry = allowed(bearer)
+            if not ok:
+                return self.reply(429, {"error": "rate limit exceeded"}, {"Retry-After": str(retry)})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 4 * int(config.get("max_chars", 200000)):
+                return self.reply(413, {"error": "missing or oversized body"})
+            payload = json.loads(self.rfile.read(length))
+            text = payload.get("text")
+            model = payload.get("model") or None
+            if not isinstance(text, str) or not text.strip():
+                return self.reply(400, {"error": "field 'text' is required"})
+            if len(text) > int(config.get("max_chars", 200000)):
+                return self.reply(413, {"error": "text too long"})
+        except (ValueError, AttributeError):
+            return self.reply(400, {"error": "invalid JSON body"})
+        try:
+            result = detect(text, model)
+        except Exception as exc:
+            print("[detector] detection failed: %s" % type(exc).__name__, flush=True)
+            return self.reply(500, {"error": "detection failed"})
+        details = result.pop("_all", [])
+        if trusted and parse_qs(url.query).get("debug") == ["1"]:
+            result["details"] = details
+        print("[detector] key=%s chars=%d verdict=%s ms=%d" % (
+            hashlib.sha256(bearer.encode()).hexdigest()[:8], len(text), result["verdict"],
+            int((time.monotonic() - started) * 1000)), flush=True)
+        self.reply(200, result)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--port", type=int, default=9000)
+    args = parser.parse_args()
+    with open(args.config, encoding="utf-8") as handle:
+        STATE["config"] = json.load(handle)
+    STATE["tests"], STATE["failed"] = load(STATE["config"])
+    print("[detector] %d test(s) ready, %d target(s) unavailable"
+          % (len(STATE["tests"]), len(STATE["failed"])), flush=True)
+    ThreadingHTTPServer(("0.0.0.0", args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+'''
 
 
 # =============================================================================
@@ -1987,6 +2855,10 @@ class DockerManager:
             extra_cmd, extra_env = self._parse_extra_args(model.extra_args)
             if extra_cmd:
                 cmd.extend(extra_cmd)
+
+            if model_audio_watermark_active(model):
+                cmd.extend(["--watermark-config",
+                            json.dumps(WATERMARK_AUDIO_CONFIG, separators=(",", ":"), sort_keys=True)])
         else:
             max_seqs = num_gpus * 64
             max_batched_tokens = max(8192, (model.max_model_len or 32768) // 2)
@@ -2021,6 +2893,21 @@ class DockerManager:
             extra_cmd, extra_env = self._parse_extra_args(model.extra_args)
             if extra_cmd:
                 cmd.extend(extra_cmd)
+
+            # Text watermark. The key is read from a mounted file (the start
+            # path writes it), so it never appears in the command. `enforce`
+            # is what separates the two modes: strict overrides every
+            # request-level opt-out, managed leaves room for exempt aliases.
+            if model_watermark_active(model, self._config):
+                profile = active_watermark_profile(self._config)
+                wm_config = {
+                    "algorithm": profile["algorithm"],
+                    "context_width": int(profile.get("context_width", 4)),
+                    "enforce": watermark_mode(model) == "strict",
+                    "key_file": f"{WATERMARK_KEY_MOUNT_DIR}/{profile['id']}.key",
+                }
+                cmd.extend(["--watermark-config",
+                            json.dumps(wm_config, separators=(",", ":"), sort_keys=True)])
 
         # Chat template flag (only the start path writes the file itself)
         if _model_needs_inline_chat_template(model):
@@ -2404,6 +3291,8 @@ class DockerManager:
             act_flags, act_bools = self._normalize_args(conf.get("Cmd", []) or [])
             parts = []
             for k, v in act_flags.items():
+                if k == "--watermark-config":
+                    continue  # owned by the marking mode, never part of extra_args
                 parts.append(f"{k} {v}")
             for b in sorted(act_bools):
                 parts.append(b)
@@ -2476,6 +3365,13 @@ class DockerManager:
         }
         volumes.update(template_volume)
 
+        # Watermark key file (side effect - the builder only sets the flag)
+        if model_watermark_active(model, self._config):
+            wm_profile = active_watermark_profile(self._config)
+            wm_key_file = write_watermark_key_file(wm_profile)
+            volumes[str(wm_key_file.absolute())] = {
+                "bind": f"{WATERMARK_KEY_MOUNT_DIR}/{wm_profile['id']}.key", "mode": "ro"}
+
         # =================================================================
         # Image selection via the central resolver
         # image_override > per-model version > global version > default
@@ -2483,6 +3379,13 @@ class DockerManager:
 
         resolved = self.resolve_model_image(model)
         vllm_image = resolved.image
+
+        # Fail closed: a model that is meant to be marked does not start on an
+        # image that is known to be too old to mark.
+        if model_watermark_active(model, self._config) or model_audio_watermark_active(model):
+            wm_level, wm_msg = watermark_image_check(resolved)
+            if wm_level == "block":
+                return False, wm_msg
 
         if resolved.needs_build:
             # Recipe image: does it exist locally? If not, build it automatically -
@@ -2715,6 +3618,100 @@ class DockerManager:
         except docker.errors.APIError as e:
             return False, f"Fehler: {str(e)}"
     
+    # =================================================================
+    # Watermark detector and counters
+    # =================================================================
+
+    def watermark_detector_image(self, models) -> str:
+        """Image for the detector: the newest vLLM image among the marked models.
+
+        The detector only needs the tokenizer library and vLLM's detector
+        classes, both of which the vLLM image ships; no extra image is pulled.
+        """
+        best, best_version = "", None
+        for model in models:
+            if not model_watermark_active(model, self._config):
+                continue
+            base = self.resolve_model_image(model).base_image
+            version = _version_tuple(_image_tag(base)) or (0, 0, 0)
+            if best_version is None or version > best_version:
+                best, best_version = base, version
+        return best or self.get_vllm_image()
+
+    def start_watermark_detector(self, models) -> Tuple[bool, str]:
+        """(Re)creates the detector container. It gets no GPU and no host port."""
+        detector_dir = WATERMARK_DIR / "detector"
+        if not (detector_dir / "detector.json").exists():
+            return False, "Detektor-Konfiguration fehlt"
+        image = self.watermark_detector_image(models)
+        self.stop_watermark_detector()
+        try:
+            self._ensure_network()
+            container = self.client.containers.run(
+                image,
+                entrypoint=["python3"],
+                command=["/app/wm/wm_detector.py", "--config", "/app/wm/detector.json",
+                         "--port", str(WATERMARK_DETECTOR_PORT)],
+                name=WATERMARK_DETECTOR_CONTAINER,
+                detach=True,
+                environment={"CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1",
+                             "TRANSFORMERS_OFFLINE": "1"},
+                volumes={str(detector_dir.absolute()): {"bind": "/app/wm", "mode": "ro"}},
+                network=DOCKER_NETWORK,
+                restart_policy={"Name": "unless-stopped"},
+                labels={"managed-by": MANAGER_LABEL, "component": "watermark-detector"},
+            )
+            return True, f"Detektor gestartet: {container.short_id}"
+        except docker.errors.ImageNotFound:
+            return False, f"Docker Image '{image}' nicht gefunden"
+        except docker.errors.APIError as e:
+            return False, f"Docker API Fehler: {str(e)}"
+
+    def stop_watermark_detector(self) -> None:
+        try:
+            self.client.containers.get(WATERMARK_DETECTOR_CONTAINER).remove(force=True)
+        except Exception:
+            pass
+
+    def watermark_detector_url(self) -> str:
+        """URL of the running detector inside the Docker network, or ''."""
+        try:
+            container = self.client.containers.get(WATERMARK_DETECTOR_CONTAINER)
+            if container.status != "running":
+                return ""
+            networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
+            for net_info in networks.values():
+                if net_info.get("IPAddress"):
+                    return f"http://{net_info['IPAddress']}:{WATERMARK_DETECTOR_PORT}"
+        except Exception:
+            pass
+        return ""
+
+    def read_watermark_counters(self, model) -> Optional[Dict[str, int]]:
+        """Watermark request counters of a model, summed over its replicas.
+
+        Returns None when no container answered, and an empty dict when the
+        containers answer but do not export the metric (watermark not active).
+        """
+        totals: Optional[Dict[str, int]] = None
+        for replica in get_replica_names(model.name, getattr(model, "replicas", 1)):
+            container = self.get_container(replica)
+            if container is None or container.status != "running":
+                continue
+            try:
+                networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
+                ip = next((n.get("IPAddress") for n in networks.values() if n.get("IPAddress")), "")
+                if not ip:
+                    continue
+                with urllib.request.urlopen(f"http://{ip}:8000/metrics", timeout=3) as resp:
+                    counts = parse_watermark_counters(resp.read().decode("utf-8", "replace"))
+            except Exception:
+                continue
+            totals = totals or {}
+            for status, value in counts.items():
+                totals[status] = totals.get(status, 0) + value
+        return totals
+
     def safe_restart_litellm(self, config_path: Path, api_key: str, 
                               http_direct: bool = False, db_password: str = "") -> Tuple[bool, str]:
         """Safe LiteLLM restart: stop, wait, start again.
@@ -2752,26 +3749,17 @@ class DockerManager:
             if not pg_ok:
                 print(f"⚠️  PostgreSQL-Start fehlgeschlagen: {pg_msg}")
         
-        # Check for an existing container
+        # Remove an existing container and create it again. A plain restart
+        # would keep the old mounts, and the mounts depend on the configuration
+        # (the watermark policy is mounted only when it is in use). PostgreSQL
+        # and its volume are not touched.
         try:
-            existing = self.client.containers.get(container_name)
-            if existing.status == "running":
-                try:
-                    existing.restart(timeout=10)
-                    return True, "LiteLLM neu geladen"
-                except docker.errors.APIError:
-                    # Container is attached to the old network - remove and recreate
-                    pass
-            existing.remove(force=True)
+            self.client.containers.get(container_name).remove(force=True)
         except docker.errors.NotFound:
             pass
-        except docker.errors.APIError:
-            # Container cannot be removed - force remove
-            try:
-                self.client.containers.get(container_name).remove(force=True)
-            except Exception:
-                pass
-        
+        except docker.errors.APIError as e:
+            return False, f"Docker API Fehler: {str(e)}"
+
         if not config_path.exists():
             return False, "LiteLLM Config nicht gefunden"
         
@@ -2789,6 +3777,16 @@ class DockerManager:
         # DATABASE_URL as an env var (not in YAML - protects the password)
         if db_password:
             env["DATABASE_URL"] = f"postgresql://litellm:{db_password}@litellm-db:5432/litellm"
+
+        volumes = {str(config_path.absolute()): {"bind": "/app/config.yaml", "mode": "ro"}}
+        # Watermark policy: the callback module has to sit next to the config
+        # file; the policy lives in a directory mount so it can be replaced
+        # atomically and is picked up without a restart.
+        wm_litellm_dir = WATERMARK_DIR / "litellm"
+        if (wm_litellm_dir / "watermark_policy.py").exists() and (wm_litellm_dir / "policy.json").exists():
+            volumes[str((wm_litellm_dir / "watermark_policy.py").absolute())] = {
+                "bind": "/app/watermark_policy.py", "mode": "ro"}
+            volumes[str(wm_litellm_dir.absolute())] = {"bind": "/app/wm_policy", "mode": "ro"}
         
         try:
             container = self.client.containers.run(
@@ -2797,9 +3795,7 @@ class DockerManager:
                 name=container_name,
                 detach=True,
                 environment=env,
-                volumes={
-                    str(config_path.absolute()): {"bind": "/app/config.yaml", "mode": "ro"}
-                },
+                volumes=volumes,
                 ports=ports,
                 network=DOCKER_NETWORK,
                 restart_policy={"Name": "unless-stopped"},
@@ -4172,7 +5168,7 @@ def parse_litellm_aliases(raw: str) -> Tuple[List[dict], str]:
     if not isinstance(data, list):
         return [], "Erwartet wird eine YAML-Liste von Alias-Einträgen (Zeilen mit '- name: …')"
 
-    allowed = {"name", "params", "extra_body", "model_info"}
+    allowed = {"name", "params", "extra_body", "model_info", "watermark"}
     out, seen = [], set()
     for i, entry in enumerate(data, 1):
         if not isinstance(entry, dict):
@@ -4197,9 +5193,13 @@ def parse_litellm_aliases(raw: str) -> Tuple[List[dict], str]:
         model_info = entry.get("model_info")
         if model_info is not None and not isinstance(model_info, dict):
             return [], f"Alias '{name}': 'model_info' muss ein Dict sein"
+        watermark = entry.get("watermark", True)
+        if not isinstance(watermark, bool):
+            return [], f"Alias '{name}': 'watermark' muss true oder false sein"
         out.append({"name": name, "params": dict(params),
                     "extra_body": dict(extra_body) if isinstance(extra_body, dict) else None,
-                    "model_info": dict(model_info) if isinstance(model_info, dict) else None})
+                    "model_info": dict(model_info) if isinstance(model_info, dict) else None,
+                    "watermark": watermark})
     return out, ""
 
 
@@ -4233,7 +5233,8 @@ def validate_litellm_aliases(raw: str, model_name: str,
     return ""
 
 
-def generate_litellm_config(models: List[ModelConfig], api_key: str, global_timeout: int = 600) -> str:
+def generate_litellm_config(models: List[ModelConfig], api_key: str, global_timeout: int = 600,
+                            app_config=None) -> str:
     """
     Generates the LiteLLM configuration file.
 
@@ -4344,6 +5345,15 @@ def generate_litellm_config(models: List[ModelConfig], api_key: str, global_time
                         a_params.update(alias["params"])
                     if alias["extra_body"] is not None:
                         a_params["extra_body"] = dict(alias["extra_body"])
+                    # Exempt alias of a managed model: the opt-out is set on the
+                    # server side. A client can never set it (the policy
+                    # callback strips the field from requests).
+                    if (alias.get("watermark") is False and alias["name"] != model.name
+                            and model_watermark_active(model, app_config)
+                            and watermark_mode(model) == "managed"):
+                        body = dict(a_params.get("extra_body") or {})
+                        body["watermarking"] = False
+                        a_params["extra_body"] = body
                     alias_entry = {
                         "model_name": alias["name"],
                         "litellm_params": a_params
@@ -4403,6 +5413,11 @@ def generate_litellm_config(models: List[ModelConfig], api_key: str, global_time
         }
     }
     
+    # Watermark policy callback: loaded as soon as any text model is marked.
+    # The module is mounted next to this config file by start_litellm().
+    if app_config is not None and any_text_watermark_configured(models, app_config):
+        config["litellm_settings"]["callbacks"] = ["watermark_policy.proxy_handler_instance"]
+
     # Virtual keys are managed through PostgreSQL (DATABASE_URL as an env var)
     # No keys in the YAML config - LiteLLM uses the database
     
@@ -4586,11 +5601,19 @@ def create_grafana_provisioning(config_dir: str) -> None:
 # Caddyfile generator
 # =============================================================================
 
+def caddy_watermark_settings(app_config) -> Optional[dict]:
+    """Argument for generate_caddyfile: the detection keys, or None if detection is not public."""
+    if not getattr(app_config, "watermark_detection_public", False):
+        return None
+    return {"keys": [k.get("key", "") for k in app_config.detection_keys]}
+
+
 def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None, 
                        acme_ca: str = "", models: List[ModelConfig] = None,
                        api_key: str = "", direct_route_keys: List[dict] = None,
                        monitoring_enabled: bool = False,
-                       alias_hostnames: List[dict] = None) -> str:
+                       alias_hostnames: List[dict] = None,
+                       watermark: Optional[dict] = None) -> str:
     """
     Generates the Caddyfile for HTTPS.
 
@@ -4679,7 +5702,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
                 auth_line = f'@auth_{safe_name} expression `{conditions}`'
             
             direct_blocks += f"""
-    # Modell: {model.name} /models/{model.name}/v1/*
+    # Model: {model.name} /models/{model.name}/v1/*
     handle_path /models/{model.name}/* {{
         route {{
             {auth_line}
@@ -4784,9 +5807,36 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         else:
             grafana_block = ""
     
+    # Public watermark detection: /watermark/detect needs the master key or a
+    # detection key; /watermark/info tells third parties how to get one.
+    watermark_block = ""
+    if watermark and api_key:
+        wm_keys = [api_key] + [k for k in watermark.get("keys", []) if k]
+        wm_conditions = " || ".join(
+            f'{{http.request.header.Authorization}} == "Bearer {k}"' for k in wm_keys)
+        watermark_block = f"""
+    # Watermark detection (detection keys and master key)
+    handle /watermark/detect {{
+        request_body {{
+            max_size 1MB
+        }}
+        route {{
+            @wm_auth expression `{wm_conditions}`
+            reverse_proxy @wm_auth {WATERMARK_DETECTOR_CONTAINER}:{WATERMARK_DETECTOR_PORT} {{
+                header_up -X-WM-Debug-Secret
+            }}
+            respond "Unauthorized - invalid or missing detection key" 401
+        }}
+    }}
+    handle /watermark/info {{
+        rewrite * /info
+        reverse_proxy {WATERMARK_DETECTOR_CONTAINER}:{WATERMARK_DETECTOR_PORT}
+    }}
+"""
+
     # Caddy sorts handle/handle_path by specificity:
     # /models/<name>/* (specific) BEFORE /v1/* (generic)
-    base_config += f"""{grafana_block}{open_blocks}{direct_blocks}
+    base_config += f"""{grafana_block}{watermark_block}{open_blocks}{direct_blocks}
     # API endpoints (chat, embeddings, etc. via LiteLLM)
     handle /v1/* {{
         reverse_proxy litellm-proxy:4000 {{
@@ -4863,6 +5913,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     handle /v1/* {{
         reverse_proxy litellm-proxy:4000 {{
             header_up Authorization "Bearer {vk}"
+            header_up -X-LLM-Manager-Route
             transport http {{
                 read_timeout 600s
                 write_timeout 600s
@@ -6053,6 +7104,12 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         alias_err = validate_litellm_aliases(aliases_clean, name, config_mgr.get_all_models())
         if alias_err:
             return _tf('❌ LiteLLM-Aliase: {_v0}', _v0=_tl(alias_err)), get_models_table(), refresh_status()
+        wm_probe = ModelConfig(name=name, hf_model_id="-", gpu_ids=[], model_type=model_type,
+                               extra_args=extra_args or "", litellm_extra=litellm_extra_clean,
+                               litellm_aliases=aliases_clean, watermark_mode="off")
+        wm_err = validate_watermark_settings(wm_probe, config_mgr.config)
+        if wm_err:
+            return _tf('❌ Kennzeichnung: {_v0}', _v0=_tl(wm_err)), get_models_table(), refresh_status()
         
         # Create the model
         model = ModelConfig(
@@ -6235,6 +7292,20 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
     def _split_gpus_for_replicas(gpu_ids: List[int], replicas: int) -> List[List[int]]:
         return split_gpus_for_replicas(gpu_ids, replicas)
     
+    def _note_watermark_start(model) -> None:
+        """Records that a model is served with the active key profile.
+
+        The detector tests text against every (model, profile) pair that was
+        ever in use, so this list is what keeps old text verifiable.
+        """
+        if not model_watermark_active(model, config_mgr.config):
+            return
+        profile = active_watermark_profile(config_mgr.config)
+        served = profile.setdefault("models", [])
+        if model.name not in served:
+            served.append(model.name)
+            config_mgr.save()
+
     def start_model(name: str) -> Tuple[str, List[List], str]:
         """Starts a model (with replicas where configured)."""
         if not name:
@@ -6254,6 +7325,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             msg = _tl(msg)
             if success:
                 config_mgr.update_model(name, status="running")
+                _note_watermark_start(model)
                 update_litellm_config()
                 update_caddy_config()
             return f"{'✅' if success else '❌'} {msg}", get_models_table(), refresh_status()
@@ -6274,6 +7346,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 all_ok = False
         if all_ok:
             config_mgr.update_model(name, status="running")
+            _note_watermark_start(model)
         update_litellm_config()
         update_caddy_config()
         header = f"{'✅' if all_ok else '⚠️'} {name}: {replicas} Replicas"
@@ -6371,6 +7444,12 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         alias_err = validate_litellm_aliases(aliases_clean, name, config_mgr.get_all_models())
         if alias_err:
             return _tf('❌ LiteLLM-Aliase: {_v0}', _v0=_tl(alias_err)), get_models_table(), refresh_status()
+        wm_probe = ModelConfig(name=name, hf_model_id="-", gpu_ids=[], model_type=model_type,
+                               extra_args=extra_args or "", litellm_extra=litellm_extra_clean,
+                               litellm_aliases=aliases_clean, watermark_mode=getattr(model, "watermark_mode", "off"))
+        wm_err = validate_watermark_settings(wm_probe, config_mgr.config)
+        if wm_err:
+            return _tf('❌ Kennzeichnung: {_v0}', _v0=_tl(wm_err)), get_models_table(), refresh_status()
         
         # Save the changes
         config_mgr.update_model(
@@ -6590,8 +7669,9 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
     def update_litellm_config() -> None:
         """Refreshes the LiteLLM configuration."""
         models = config_mgr.get_all_models()
+        write_watermark_runtime_files(models, config_mgr.config)
         config_content = generate_litellm_config(
-            models, config_mgr.config.litellm_api_key
+            models, config_mgr.config.litellm_api_key, app_config=config_mgr.config
         )
         
         LITELLM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
@@ -6636,6 +7716,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             direct_route_keys=config_mgr.config.direct_route_keys,
             monitoring_enabled=config_mgr.config.monitoring_enabled,
             alias_hostnames=config_mgr.config.alias_hostnames,
+            watermark=caddy_watermark_settings(config_mgr.config),
         )
         
         CADDYFILE.parent.mkdir(parents=True, exist_ok=True)
@@ -7087,6 +8168,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             direct_route_keys=config_mgr.config.direct_route_keys,
             monitoring_enabled=config_mgr.config.monitoring_enabled,
             alias_hostnames=config_mgr.config.alias_hostnames,
+            watermark=caddy_watermark_settings(config_mgr.config),
         )
         CADDYFILE.parent.mkdir(parents=True, exist_ok=True)
         with open(CADDYFILE, "w") as f:
@@ -8997,6 +10079,462 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             ])
         return rows
     
+    # =========================================================================
+    # Marking of AI-generated content
+    # =========================================================================
+
+    WM_MODE_LABELS = {
+        "off": _t("Aus: Ausgaben werden nicht markiert"),
+        "strict": _t("Strikt: jede Ausgabe wird markiert, ohne Ausnahme"),
+        "managed": _t("Verwaltet: markiert, Ausnahmen nur über freigegebene Aliase"),
+    }
+
+    def _wm_models() -> List:
+        """Models that produce synthetic content (text, audio, images)."""
+        kinds = WATERMARK_TEXT_TYPES + WATERMARK_AUDIO_TYPES + ("image_generation",)
+        return [m for m in config_mgr.get_all_models() if m.model_type in kinds]
+
+    def wm_model_choices() -> List[str]:
+        return [m.name for m in _wm_models()
+                if m.model_type in WATERMARK_TEXT_TYPES + WATERMARK_AUDIO_TYPES]
+
+    def _wm_counter_text(model) -> str:
+        if not _is_model_running(model):
+            return _t("gestoppt")
+        counts = docker_mgr.read_watermark_counters(model)
+        if counts is None:
+            return _t("läuft, Zähler nicht lesbar")
+        if not counts:
+            return _t("❌ läuft OHNE Wasserzeichen: Modell neu starten")
+        text = _tf("markiert {a} · übersprungen {b} · ohne {c}",
+                   a=counts.get("watermarked", 0), b=counts.get("skipped", 0),
+                   c=counts.get("not_watermarked", 0))
+        if counts.get("skipped", 0) > 0:
+            text = "⚠️ " + text
+        return text
+
+    def wm_overview_rows() -> List[List]:
+        """One row per public name: what happens to its output and who may use it."""
+        rows = []
+        cfg = config_mgr.config
+        for model in _wm_models():
+            type_label = _t(MODEL_TYPES.get(model.model_type, model.model_type))
+            if model.model_type in WATERMARK_TEXT_TYPES:
+                counter = _wm_counter_text(model) if model_watermark_active(model, cfg) else (
+                    _t("läuft") if _is_model_running(model) else _t("gestoppt"))
+                level, _msg = watermark_image_check(docker_mgr.resolve_model_image(model))
+                if model_watermark_active(model, cfg) and level == "block":
+                    counter = _t("❌ vLLM-Version zu alt: startet nicht")
+                for name, mode in watermark_alias_modes(model, cfg):
+                    belongs = "" if name == model.name else model.name
+                    if mode == "strict":
+                        effect, who = _t("✅ markiert, erzwungen"), _t("alle Keys")
+                    elif mode == "managed":
+                        effect, who = _t("✅ markiert"), _t("alle Keys")
+                    elif mode == "exempt":
+                        effect = _t("⚠️ Ausnahme: NICHT markiert")
+                        who = _t("nur Keys, die diesen Alias ausdrücklich nennen")
+                    else:
+                        effect, who = _t("— nicht markiert"), _t("alle Keys")
+                    rows.append([name, belongs, type_label, effect, who,
+                                 counter if name == model.name else ""])
+            elif model.model_type in WATERMARK_AUDIO_TYPES:
+                if model_audio_watermark_active(model):
+                    effect = _t("✅ Audio markiert")
+                    who = _t("alle Direkt-Keys; Client kann die Markierung pro Anfrage abwählen")
+                else:
+                    effect, who = _t("— nicht markiert"), _t("alle Direkt-Keys")
+                rows.append([model.name, "", type_label, effect, who,
+                             _t("läuft") if _is_model_running(model) else _t("gestoppt")])
+            else:
+                rows.append([model.name, "", type_label, _t("— nicht markierbar (Bilder)"),
+                             _t("alle Direkt-Keys"),
+                             _t("läuft") if _is_model_running(model) else _t("gestoppt")])
+        return rows
+
+    def wm_status_md() -> str:
+        cfg = config_mgr.config
+        profile = active_watermark_profile(cfg)
+        lines = []
+        if profile:
+            retired = sum(1 for p in cfg.watermark_profiles if p.get("retired_at"))
+            lines.append(_tf("**Schlüsselprofil:** `{pid}` ({algo}), angelegt {created}. Frühere Profile: {n}.",
+                             pid=profile["id"], created=profile["created_at"][:10], n=retired,
+                             algo=WATERMARK_ALGORITHMS.get(profile["algorithm"], {}).get("label", profile["algorithm"])))
+        else:
+            lines.append(_t("**Schlüsselprofil:** noch keines. Es wird angelegt, sobald das erste Modell markiert wird."))
+        url = docker_mgr.watermark_detector_url()
+        if url:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=5) as resp:
+                    health = json.loads(resp.read())
+                lines.append(_tf("**Detektor:** läuft, {n} Prüfung(en) bereit, {u} nicht verfügbar.",
+                                 n=len(health.get("tests", [])), u=len(health.get("unavailable", []))))
+            except Exception:
+                lines.append(_t("**Detektor:** Container läuft, antwortet aber noch nicht."))
+        else:
+            lines.append(_t("**Detektor:** gestoppt."))
+        if cfg.watermark_detection_public:
+            host = cfg.https_hostname or "<host>"
+            lines.append(_tf("**Öffentliche Prüfung:** an, `https://{host}/watermark/detect` ({n} Prüf-Keys).",
+                             host=host, n=len(cfg.detection_keys)))
+        else:
+            lines.append(_t("**Öffentliche Prüfung:** aus. Der Detektor ist nur hier im Manager nutzbar."))
+        lines.append(_tf("**Untergrenze temperature:** {t} für markierte Modelle (0 = keine Untergrenze).",
+                         t=cfg.watermark_min_temperature))
+        return "\n\n".join(lines)
+
+    def _recreate_litellm_if_running() -> None:
+        """Regenerates the LiteLLM config and recreates the container if it runs.
+
+        A recreate (not a restart) is needed when marking is switched on or
+        off, because the policy mounts and the callback setting change.
+        """
+        update_litellm_config()
+        try:
+            container = docker_mgr.client.containers.get("litellm-proxy")
+        except Exception:
+            return
+        if container.status == "running":
+            docker_mgr.start_litellm(LITELLM_CONFIG, config_mgr.config.litellm_api_key,
+                                     config_mgr.config.http_direct_access, config_mgr.config.db_password)
+
+    def _refresh_detector_if_running() -> None:
+        update_litellm_config()
+        if docker_mgr.watermark_detector_url():
+            docker_mgr.start_watermark_detector(config_mgr.get_all_models())
+
+    def wm_load_mode(model_name: str):
+        model = config_mgr.get_model(model_name) if model_name else None
+        mode = watermark_mode(model) if model else "off"
+        return WM_MODE_LABELS[mode]
+
+    def wm_set_mode(model_name: str, mode_label: str):
+        """Sets the marking mode of a model and applies it (restart if running)."""
+        def out(msg):
+            return msg, wm_overview_rows(), wm_status_md()
+        model = config_mgr.get_model(model_name) if model_name else None
+        if not model:
+            return out(_t("❌ Kein Modell ausgewählt"))
+        mode = next((k for k, v in WM_MODE_LABELS.items() if v == mode_label), None)
+        if mode is None:
+            return out(_t("❌ Bitte einen Modus wählen"))
+        if mode == watermark_mode(model) and mode == (getattr(model, "watermark_mode", "off") or "off"):
+            return out(_t("ℹ️ Modus unverändert"))
+        probe = ModelConfig.from_dict({**model.to_dict(), "watermark_mode": mode})
+        err = validate_watermark_settings(probe, config_mgr.config)
+        if err:
+            return out(_tf("❌ {_v0}", _v0=_tl(err)))
+        if mode != "off":
+            level, msg = watermark_image_check(docker_mgr.resolve_model_image(probe))
+            if level == "block":
+                return out(_tf("❌ {_v0}", _v0=_tl(msg)))
+        notes = []
+        if mode != "off" and model.model_type in WATERMARK_TEXT_TYPES \
+                and active_watermark_profile(config_mgr.config) is None:
+            profile = create_watermark_profile(config_mgr.config)
+            notes.append(_tf("Schlüsselprofil `{pid}` angelegt.", pid=profile["id"]))
+        was_running = _is_model_running(model)
+        config_mgr.update_model(model_name, watermark_mode=mode)
+        config_mgr.save()
+        if was_running:
+            stop_model(model_name)
+            start_msg = start_model(model_name)[0]
+            notes.append(_tf("Modell neu gestartet: {_v0}", _v0=start_msg))
+        else:
+            notes.append(_t("Das Modell läuft nicht. Der Modus gilt ab dem nächsten Start."))
+        _recreate_litellm_if_running()
+        update_caddy_config()
+        if docker_mgr.watermark_detector_url():
+            docker_mgr.start_watermark_detector(config_mgr.get_all_models())
+        if mode != "off" and model.model_type in WATERMARK_AUDIO_TYPES:
+            notes.append(_t("Hinweis: Das Omni-Image muss das Paket `audioseal` enthalten. "
+                            "Ein Client kann die Audio-Markierung pro Anfrage abwählen."))
+        level, msg = watermark_image_check(docker_mgr.resolve_model_image(probe)) if mode != "off" else ("", "")
+        if level == "warn":
+            notes.append("⚠️ " + _tl(msg))
+        head = _tf("✅ '{name}': {mode}", name=model_name, mode=WM_MODE_LABELS[mode])
+        return out(head + "\n" + "\n".join(notes))
+
+    def wm_rotate_key(confirmed: bool):
+        if not confirmed:
+            return _t("❌ Bitte die Rotation zuerst bestätigen"), wm_overview_rows(), wm_status_md()
+        cfg = config_mgr.config
+        if active_watermark_profile(cfg) is None:
+            return _t("❌ Es gibt noch kein Schlüsselprofil"), wm_overview_rows(), wm_status_md()
+        profile = create_watermark_profile(cfg)
+        config_mgr.save()
+        running = [m.name for m in config_mgr.get_all_models()
+                   if model_watermark_active(m, cfg) and _is_model_running(m)]
+        _refresh_detector_if_running()
+        msg = _tf("✅ Neues Schlüsselprofil `{pid}`. Das alte bleibt für die Prüfung erhalten.", pid=profile["id"])
+        if running:
+            msg += "\n" + _tf("⚠️ Diese Modelle laufen noch mit dem alten Schlüssel und müssen neu gestartet werden: {names}",
+                              names=", ".join(running))
+        return msg, wm_overview_rows(), wm_status_md()
+
+    def wm_save_settings(min_temperature, operator: str, contact: str, significance, min_tokens):
+        cfg = config_mgr.config
+        operator = (operator or "").strip()
+        contact = (contact or "").strip()
+        if re.search(r'[`{}"\\\n\r]', operator + contact):
+            return _t("❌ Betreibername und Kontakt dürfen keine Anführungszeichen, Klammern oder Zeilenumbrüche enthalten"), wm_status_md()
+        try:
+            min_temperature = float(min_temperature)
+            significance = float(significance)
+            min_tokens = int(min_tokens)
+        except (TypeError, ValueError):
+            return _t("❌ Bitte gültige Zahlen eingeben"), wm_status_md()
+        if not (0 <= min_temperature <= 1) or not (0 < significance < 0.5) or min_tokens < 1:
+            return _t("❌ Werte außerhalb des zulässigen Bereichs"), wm_status_md()
+        cfg.watermark_min_temperature = min_temperature
+        cfg.watermark_operator_name = operator
+        cfg.watermark_contact = contact
+        cfg.watermark_significance = significance
+        cfg.watermark_min_tokens = min_tokens
+        config_mgr.save()
+        _refresh_detector_if_running()
+        return _t("✅ Einstellungen gespeichert"), wm_status_md()
+
+    def wm_start_detector():
+        models = config_mgr.get_all_models()
+        if not any(p.get("models") for p in config_mgr.config.watermark_profiles):
+            return _t("❌ Noch kein markiertes Modell wurde gestartet. Es gibt nichts zu prüfen."), wm_status_md()
+        update_litellm_config()
+        missing = [m.name for m in models if model_watermark_active(m, config_mgr.config)
+                   and not (watermark_tokenizer_dir(m.name) / "digest.txt").exists()]
+        ok, msg = docker_mgr.start_watermark_detector(models)
+        text = f"{'✅' if ok else '❌'} {_tl(msg)}"
+        if missing:
+            text += "\n" + _tf("⚠️ Tokenizer noch nicht im Modell-Cache: {names}. Nach dem ersten Modellstart den Detektor erneut starten.",
+                               names=", ".join(missing))
+        return text, wm_status_md()
+
+    def wm_stop_detector():
+        docker_mgr.stop_watermark_detector()
+        return _t("✅ Detektor gestoppt"), wm_status_md()
+
+    def _wm_detect(text: str, model: str = "", debug: bool = False) -> dict:
+        url = docker_mgr.watermark_detector_url()
+        if not url:
+            return {"error": "not_running"}
+        payload = {"text": text}
+        if model:
+            payload["model"] = model
+        req = urllib.request.Request(
+            url + "/detect" + ("?debug=1" if debug else ""), data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json",
+                     "X-WM-Debug-Secret": config_mgr.config.watermark_debug_secret})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read())
+        except Exception as e:
+            return {"error": str(e)}
+
+    WM_VERDICTS = {
+        "watermarked": _t("✅ Wasserzeichen erkannt"),
+        "not_detected": _t("— kein Wasserzeichen erkannt"),
+        "too_short": _t("⚠️ Text zu kurz für eine Aussage"),
+        "no_target": _t("❌ Kein Prüfziel für dieses Modell"),
+    }
+
+    def wm_check_text(text: str) -> str:
+        if not text or not text.strip():
+            return _t("❌ Bitte einen Text eingeben")
+        result = _wm_detect(text, debug=True)
+        if result.get("error") == "not_running":
+            return _t("❌ Der Detektor läuft nicht")
+        if "error" in result:
+            return _tf("❌ Prüfung fehlgeschlagen: {e}", e=result["error"])
+        lines = ["### " + WM_VERDICTS.get(result.get("verdict"), str(result.get("verdict")))]
+        if "p_value_adjusted" in result:
+            best = result.get("best_match", {})
+            lines.append(_tf("Korrigierter p-Wert: {p:.2e} (Schwelle {s}), {n} Prüfung(en), {t} Token bewertet.",
+                             p=result["p_value_adjusted"], s=result["significance"],
+                             n=result["tests"], t=best.get("tokens_scored", 0)))
+            lines.append(_tf("Beste Übereinstimmung: {models}, Profil `{pid}`.",
+                             models=", ".join(best.get("models", [])), pid=best.get("profile", "")))
+        lines.append(_t("*Statistischer Test. „Nicht erkannt“ bedeutet nicht, dass ein Mensch den Text geschrieben hat: "
+                        "kurze, bearbeitete oder sehr vorhersehbare Texte tragen zu wenig Signal.*"))
+        return "\n\n".join(lines)
+
+    def wm_keys_table(reveal_secrets: bool = False) -> List[List]:
+        rows = []
+        for entry in config_mgr.config.detection_keys:
+            limit = int(entry.get("rpm_limit", 0) or 0)
+            rows.append([entry.get("name", ""), entry.get("contact", ""),
+                         _mask_secret(entry.get("key", ""), reveal=reveal_secrets),
+                         str(limit) if limit > 0 else _t("unbegrenzt"), entry.get("created_at", "")[:10]])
+        return rows
+
+    def wm_add_key(name: str, contact: str, rpm_limit):
+        name = (name or "").strip()
+        if not name:
+            return _t("❌ Name ist erforderlich"), wm_keys_table(), ""
+        if any(k.get("name") == name for k in config_mgr.config.detection_keys):
+            return _tf("❌ Prüf-Key '{name}' existiert bereits", name=name), wm_keys_table(), ""
+        try:
+            limit = max(0, int(rpm_limit))
+        except (TypeError, ValueError):
+            limit = config_mgr.config.watermark_detection_rpm
+        key = f"sk-det-{secrets.token_hex(20)}"
+        config_mgr.config.detection_keys.append({
+            "name": name, "contact": (contact or "").strip(), "key": key, "rpm_limit": limit,
+            "created_at": datetime.now().isoformat(timespec="seconds")})
+        config_mgr.save()
+        _refresh_detector_if_running()
+        update_caddy_config()
+        return _tf("✅ Prüf-Key für '{name}' erstellt. Er wird nur jetzt vollständig angezeigt.", name=name), wm_keys_table(), key
+
+    def wm_delete_key(name: str):
+        name = (name or "").strip()
+        keys = config_mgr.config.detection_keys
+        if not any(k.get("name") == name for k in keys):
+            return _tf("❌ Prüf-Key '{name}' nicht gefunden", name=name), wm_keys_table()
+        config_mgr.config.detection_keys = [k for k in keys if k.get("name") != name]
+        config_mgr.save()
+        _refresh_detector_if_running()
+        update_caddy_config()
+        return _tf("✅ Prüf-Key '{name}' gelöscht", name=name), wm_keys_table()
+
+    def wm_toggle_public(enabled: bool):
+        cfg = config_mgr.config
+        if enabled and not cfg.https_hostname:
+            return _t("❌ HTTPS ist nicht eingerichtet. Die öffentliche Prüfung braucht Caddy."), wm_status_md()
+        cfg.watermark_detection_public = bool(enabled)
+        config_mgr.save()
+        update_caddy_config()
+        if enabled and not docker_mgr.watermark_detector_url():
+            return _t("⚠️ Öffentliche Prüfung eingeschaltet, aber der Detektor läuft nicht. Bitte starten."), wm_status_md()
+        return (_t("✅ Öffentliche Prüfung eingeschaltet") if enabled
+                else _t("✅ Öffentliche Prüfung ausgeschaltet")), wm_status_md()
+
+    def wm_run_selftest(model_name: str, progress=gr.Progress()) -> str:
+        """Generates text with the model and checks that the detector finds the
+        watermark in it - and does not find one in human-written reference text."""
+        model = config_mgr.get_model(model_name) if model_name else None
+        if not model or not model_watermark_active(model, config_mgr.config):
+            return _t("❌ Bitte ein markiertes Text-Modell wählen")
+        if not _is_model_running(model):
+            return _t("❌ Das Modell läuft nicht")
+        if not docker_mgr.watermark_detector_url():
+            return _t("❌ Der Detektor läuft nicht")
+        base_url, served = _get_model_api_url(model_name)
+        if not base_url:
+            return _t("❌ Das Modell ist nicht erreichbar")
+        detected = short = failed = 0
+        tokens = []
+        prompts = WATERMARK_SELFTEST_PROMPTS
+        for i, prompt in enumerate(prompts):
+            progress(i / (len(prompts) + 1), desc=_tf("Erzeuge Text {i} von {n}", i=i + 1, n=len(prompts)))
+            body = {"model": served, "max_tokens": 350, "temperature": 0.8,
+                    "messages": [{"role": "user", "content": prompt}]}
+            try:
+                req = urllib.request.Request(base_url + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    text = json.loads(resp.read())["choices"][0]["message"].get("content") or ""
+            except Exception:
+                failed += 1
+                continue
+            result = _wm_detect(text, model=model_name)
+            if result.get("verdict") == "watermarked":
+                detected += 1
+            elif result.get("verdict") == "too_short":
+                short += 1
+            tokens.append(result.get("best_match", {}).get("tokens_scored", 0))
+        progress(len(prompts) / (len(prompts) + 1), desc=_t("Prüfe Vergleichstexte"))
+        false_hits = sum(1 for text in WATERMARK_REFERENCE_TEXTS
+                         if _wm_detect(text, model=model_name).get("verdict") == "watermarked")
+        generated = len(prompts) - failed
+        entry = {
+            "time": datetime.now().isoformat(timespec="seconds"), "model": model_name,
+            "profile": config_mgr.config.watermark_active_profile,
+            "image": docker_mgr.resolve_model_image(model).image,
+            "generated": generated, "detected": detected, "too_short": short, "failed": failed,
+            "reference_texts": len(WATERMARK_REFERENCE_TEXTS), "false_hits": false_hits,
+            "median_tokens": sorted(tokens)[len(tokens) // 2] if tokens else 0,
+        }
+        config_mgr.config.watermark_selftests = (config_mgr.config.watermark_selftests + [entry])[-20:]
+        config_mgr.save()
+        lines = [_tf("### Selbsttest '{name}'", name=model_name),
+                 _tf("Erkannt: **{d} von {g}** erzeugten Texten (zu kurz: {s}, Erzeugung fehlgeschlagen: {f}).",
+                     d=detected, g=generated, s=short, f=failed),
+                 _tf("Falsche Treffer: **{h} von {r}** von Menschen geschriebenen Vergleichstexten.",
+                     h=false_hits, r=len(WATERMARK_REFERENCE_TEXTS))]
+        if generated and detected / generated < 0.9:
+            lines.append(_t("⚠️ Erkennungsrate unter 90 %. Mögliche Ursachen: sehr niedrige temperature, "
+                            "kurze Antworten, Detektor mit altem Schlüssel."))
+        if false_hits:
+            lines.append(_t("❌ Der Detektor meldet Wasserzeichen in Texten ohne Wasserzeichen. Bitte Schwelle prüfen."))
+        lines.append(_t("*Der Test zeigt, dass Markierung und Erkennung zusammenpassen. Eine Fehlerrate im "
+                        "Promille-Bereich lässt sich mit so wenigen Texten nicht belegen.*"))
+        return "\n\n".join(lines)
+
+    def wm_build_report() -> str:
+        """English evidence report: what is marked, how, and how it was checked."""
+        cfg = config_mgr.config
+        profile = active_watermark_profile(cfg)
+        out = ["# Marking of AI-generated content - evidence report", "",
+               f"Generated: {datetime.now().isoformat(timespec='seconds')}  ",
+               f"GPU LLM Manager {__version__}  ",
+               f"Operator: {cfg.watermark_operator_name or '-'}", "",
+               "## Method", "",
+               "- Text: statistical watermark embedded by vLLM while sampling "
+               f"({WATERMARK_ALGORITHMS.get(profile['algorithm'], {}).get('label', '-') if profile else '-'}).",
+               "- Audio: AudioSeal watermark applied by vLLM-Omni after generation.",
+               "- Responses routed through LiteLLM carry `x-ai-generated` and `x-ai-watermarked` headers.",
+               f"- Active key profile: `{profile['id'] if profile else '-'}` "
+               f"(retired profiles kept for detection: {sum(1 for p in cfg.watermark_profiles if p.get('retired_at'))}). "
+               "Keys are not part of this report.", "",
+               "## Models", "",
+               "| Public name | Belongs to | Type | Mode | Image | Counters |", "|---|---|---|---|---|---|"]
+        for model in _wm_models():
+            image = docker_mgr.resolve_model_image(model).image
+            if model.model_type in WATERMARK_TEXT_TYPES:
+                counts = docker_mgr.read_watermark_counters(model) if _is_model_running(model) else None
+                ctext = ", ".join(f"{k}={v}" for k, v in sorted((counts or {}).items())) or "-"
+                for name, mode in watermark_alias_modes(model, cfg):
+                    out.append(f"| {name} | {'' if name == model.name else model.name} | {model.model_type} | "
+                               f"{mode} | {image} | {ctext if name == model.name else ''} |")
+            else:
+                mode = "strict (audio)" if model_audio_watermark_active(model) else "off"
+                out.append(f"| {model.name} | | {model.model_type} | {mode} | {image} | - |")
+        out += ["", "Modes: `strict` = enforced by vLLM, no opt-out; `managed` = marked, opt-out only through "
+                "exempt aliases; `exempt` = alias without watermark, usable only with a key that lists it; "
+                "`off` = not marked.", "",
+                "## Detection", "",
+                f"- Significance level (after Bonferroni correction): {cfg.watermark_significance}",
+                f"- Minimum scored tokens: {cfg.watermark_min_tokens}",
+                f"- Public endpoint: {'yes' if cfg.watermark_detection_public else 'no'}; "
+                f"detection keys issued: {len(cfg.detection_keys)}",
+                f"- How to request a key: {cfg.watermark_contact or '-'}", "",
+                "## Self-tests", ""]
+        if cfg.watermark_selftests:
+            out += ["| Time | Model | Profile | Detected | Too short | False hits | Median tokens |",
+                    "|---|---|---|---|---|---|---|"]
+            for t in cfg.watermark_selftests[-10:]:
+                out.append(f"| {t['time']} | {t['model']} | {t['profile']} | {t['detected']}/{t['generated']} | "
+                           f"{t['too_short']} | {t['false_hits']}/{t['reference_texts']} | {t['median_tokens']} |")
+        else:
+            out.append("No self-test has been run yet.")
+        out += ["", "## Known limits", "",
+                "- Images are not marked.",
+                "- Audio: a client of a direct route can opt out per request; vLLM-Omni has no enforcement.",
+                "- Greedy decoding (temperature 0, top_k 1, beam search) cannot carry a text watermark. "
+                "The policy keeps requests through LiteLLM above the configured temperature floor; "
+                "the `skipped` counter shows requests that slipped through.",
+                "- Short, heavily edited, translated or low-entropy text (code, structured output) may not be detectable.",
+                "- Anyone with access to the host or the Docker network can reach vLLM directly.", ""]
+        return "\n".join(out)
+
+    def wm_export_report() -> Tuple[str, Optional[str]]:
+        filename = f"watermark-report-{datetime.now():%Y%m%d-%H%M%S}.md"
+        filepath = CONFIG_DIR / "exports" / filename
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+        filepath.write_text(wm_build_report(), encoding="utf-8")
+        return _tf('✅ Exportiert: {filename}', filename=filename), str(filepath)
+
     # ==========================================================================
     # UI layout
     # ==========================================================================
@@ -10586,6 +12124,158 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                     outputs=sec_result
                 )
             
+            # ==================================================================
+            # Tab: marking of AI-generated content
+            # ==================================================================
+            with gr.Tab("🔏 Kennzeichnung", id="watermark"):
+                gr.Markdown("### Kennzeichnung KI-erzeugter Inhalte")
+                gr.Markdown(
+                    "Markierte Modelle betten beim Erzeugen ein unsichtbares statistisches Wasserzeichen "
+                    "in ihre Texte ein. Der Detektor kann es später nachweisen. "
+                    "Jedes Modell hat genau **eine** Einstellung, den Modus:"
+                )
+                gr.Markdown(
+                    "| Modus | Was passiert | Ausnahmen |\n"
+                    "|---|---|---|\n"
+                    "| **Aus** | Nichts wird markiert. | – |\n"
+                    "| **Strikt** | Jede Ausgabe wird markiert. vLLM selbst setzt das durch, auch gegen den Wunsch des Clients. | Keine. |\n"
+                    "| **Verwaltet** | Jede Ausgabe wird markiert. | Nur über Aliase mit `watermark: false`, "
+                    "und nur für Keys, die genau diesen Alias in ihrer Modell-Liste nennen. |"
+                )
+                gr.Markdown(
+                    "**Die Tabelle zeigt, was tatsächlich gilt.** Jede Zeile ist ein Name, unter dem ein Modell "
+                    "erreichbar ist: das Modell selbst und jeder seiner Aliase."
+                )
+                wm_overview = gr.Dataframe(
+                    headers=["Name", "Alias von", "Typ", "Kennzeichnung", "Wer kann das nutzen?", "Zustand"],
+                    value=wm_overview_rows(), interactive=False, wrap=True
+                )
+                wm_status = gr.Markdown(wm_status_md())
+                wm_refresh_btn = gr.Button("🔄 Aktualisieren")
+
+                gr.Markdown("---\n### 1. Modus eines Modells festlegen")
+                gr.Markdown(
+                    "Die Änderung wirkt sofort: Ein laufendes Modell wird neu gestartet. "
+                    "Audio-Modelle (TTS) kennen nur Aus und Strikt."
+                )
+                with gr.Row():
+                    wm_model = gr.Dropdown(label="Modell", choices=wm_model_choices(), value=None, scale=1)
+                    wm_mode = gr.Radio(label="Modus", choices=list(WM_MODE_LABELS.values()),
+                                       value=WM_MODE_LABELS["off"], scale=3)
+                wm_apply_btn = gr.Button("✅ Modus übernehmen", variant="primary")
+                wm_result = gr.Textbox(label="Ergebnis", lines=4, interactive=False)
+                with gr.Accordion("Ausnahme für Agenten oder Code einrichten (nur Modus Verwaltet)", open=False):
+                    gr.Markdown(
+                        "1. Modell auf **Verwaltet** stellen.\n"
+                        "2. Im Tab **Verwalten** bei *LiteLLM-Aliase* einen Alias mit `watermark: false` anlegen:\n\n"
+                        "```yaml\n- name: llm3-agent\n  watermark: false\n  params:\n    temperature: 0.0\n```\n\n"
+                        "3. Im Tab **API-Keys** einen Virtual Key anlegen, der `llm3-agent` in *Erlaubte Modelle* nennt.\n\n"
+                        "Keys ohne Modell-Liste und Open-Access-Routen erreichen den Alias nicht. "
+                        "Der Alias erscheint oben in der Tabelle als Ausnahme."
+                    )
+
+                gr.Markdown("---\n### 2. Detektor")
+                gr.Markdown(
+                    "Der Detektor läuft als eigener Container ohne GPU. Er prüft Texte gegen alle Modelle "
+                    "und Schlüsselprofile, die jemals markiert haben."
+                )
+                with gr.Row():
+                    wm_det_start_btn = gr.Button("▶️ Detektor starten / aktualisieren", variant="primary")
+                    wm_det_stop_btn = gr.Button("⏹️ Detektor stoppen")
+                wm_det_result = gr.Textbox(label="Ergebnis", lines=2, interactive=False)
+                wm_text = gr.Textbox(label="Text prüfen", lines=6,
+                                     placeholder="Text einfügen, mindestens einige Sätze")
+                wm_check_btn = gr.Button("🔍 Text prüfen")
+                wm_check_result = gr.Markdown("")
+
+                gr.Markdown("---\n### 3. Selbsttest und Nachweis")
+                gr.Markdown(
+                    "Der Selbsttest lässt das Modell acht Texte schreiben und prüft, ob der Detektor das "
+                    "Wasserzeichen findet. Der Nachweis fasst Einstellungen, Zähler und Tests in einer Datei zusammen."
+                )
+                with gr.Row():
+                    wm_test_model = gr.Dropdown(label="Modell", choices=wm_model_choices(), value=None, scale=2)
+                    wm_test_btn = gr.Button("🧪 Selbsttest starten", scale=1)
+                    wm_report_btn = gr.Button("📄 Nachweis exportieren", scale=1)
+                wm_test_result = gr.Markdown("")
+                wm_report_msg = gr.Textbox(label="Ergebnis", lines=1, interactive=False)
+                wm_report_file = gr.File(label="Download", visible=True)
+
+                gr.Markdown("---\n### 4. Prüfung für Dritte freigeben")
+                gr.Markdown(
+                    "Eingeschaltet ist der Detektor unter `/watermark/detect` über HTTPS erreichbar, "
+                    "aber nur mit einem Prüf-Key. `/watermark/info` nennt ohne Key den Kontakt für die Key-Vergabe. "
+                    "Ein Limit von 0 bedeutet unbegrenzt."
+                )
+                wm_public = gr.Checkbox(label="Prüfung über HTTPS veröffentlichen",
+                                        value=config_mgr.config.watermark_detection_public)
+                wm_public_result = gr.Textbox(label="Ergebnis", lines=1, interactive=False)
+                wm_keys = gr.Dataframe(
+                    headers=["Name", "Kontakt", "Prüf-Key", "Anfragen pro Minute", "Angelegt"],
+                    value=wm_keys_table(), interactive=False
+                )
+                with gr.Row():
+                    wm_key_name = gr.Textbox(label="Name", scale=2)
+                    wm_key_contact = gr.Textbox(label="Kontakt", scale=2)
+                    wm_key_rpm = gr.Number(label="Anfragen pro Minute", precision=0,
+                                           value=config_mgr.config.watermark_detection_rpm, scale=1)
+                with gr.Row():
+                    wm_key_add_btn = gr.Button("➕ Prüf-Key anlegen")
+                    wm_key_del_btn = gr.Button("🗑️ Prüf-Key mit diesem Namen löschen")
+                wm_key_result = gr.Textbox(label="Ergebnis", lines=1, interactive=False)
+                wm_key_new = gr.Textbox(label="Neuer Prüf-Key", interactive=False, show_copy_button=True)
+
+                gr.Markdown("---\n### 5. Einstellungen und Schlüssel")
+                with gr.Row():
+                    wm_min_temp = gr.Number(
+                        label="Untergrenze temperature",
+                        value=config_mgr.config.watermark_min_temperature,
+                        info="Anfragen mit niedrigerem Wert werden angehoben. Bei 0 kann kein Wasserzeichen entstehen."
+                    )
+                    wm_signif = gr.Number(label="Signifikanzschwelle",
+                                          value=config_mgr.config.watermark_significance,
+                                          info="Kleiner bedeutet weniger falsche Treffer")
+                    wm_min_tok = gr.Number(label="Mindestlänge in Token", precision=0,
+                                           value=config_mgr.config.watermark_min_tokens)
+                with gr.Row():
+                    wm_operator = gr.Textbox(label="Betreibername",
+                                             value=config_mgr.config.watermark_operator_name)
+                    wm_contact = gr.Textbox(label="Kontakt für Prüf-Keys",
+                                            value=config_mgr.config.watermark_contact,
+                                            placeholder="E-Mail-Adresse oder URL")
+                wm_save_btn = gr.Button("💾 Einstellungen speichern")
+                wm_save_result = gr.Textbox(label="Ergebnis", lines=1, interactive=False)
+                gr.Markdown(
+                    "**Schlüssel rotieren:** Legt ein neues Schlüsselprofil an. Das alte bleibt erhalten, damit "
+                    "ältere Texte prüfbar bleiben. Jedes zusätzliche Profil macht die Erkennung etwas unempfindlicher. "
+                    "Rotieren Sie deshalb nur, wenn ein Schlüssel bekannt geworden sein könnte."
+                )
+                with gr.Row():
+                    wm_rotate_confirm = gr.Checkbox(label="Ja, neues Schlüsselprofil anlegen", value=False)
+                    wm_rotate_btn = gr.Button("🔑 Schlüssel rotieren")
+                wm_rotate_result = gr.Textbox(label="Ergebnis", lines=2, interactive=False)
+
+                # Event handlers for the marking tab
+                wm_refresh_btn.click(fn=lambda: (wm_overview_rows(), wm_status_md(), wm_keys_table()),
+                                     outputs=[wm_overview, wm_status, wm_keys])
+                wm_model.change(fn=wm_load_mode, inputs=wm_model, outputs=wm_mode)
+                wm_apply_btn.click(fn=wm_set_mode, inputs=[wm_model, wm_mode],
+                                   outputs=[wm_result, wm_overview, wm_status])
+                wm_det_start_btn.click(fn=wm_start_detector, outputs=[wm_det_result, wm_status])
+                wm_det_stop_btn.click(fn=wm_stop_detector, outputs=[wm_det_result, wm_status])
+                wm_check_btn.click(fn=wm_check_text, inputs=wm_text, outputs=wm_check_result)
+                wm_test_btn.click(fn=wm_run_selftest, inputs=wm_test_model, outputs=wm_test_result)
+                wm_report_btn.click(fn=wm_export_report, outputs=[wm_report_msg, wm_report_file])
+                wm_public.change(fn=wm_toggle_public, inputs=wm_public, outputs=[wm_public_result, wm_status])
+                wm_key_add_btn.click(fn=wm_add_key, inputs=[wm_key_name, wm_key_contact, wm_key_rpm],
+                                     outputs=[wm_key_result, wm_keys, wm_key_new])
+                wm_key_del_btn.click(fn=wm_delete_key, inputs=wm_key_name, outputs=[wm_key_result, wm_keys])
+                wm_save_btn.click(fn=wm_save_settings,
+                                  inputs=[wm_min_temp, wm_operator, wm_contact, wm_signif, wm_min_tok],
+                                  outputs=[wm_save_result, wm_status])
+                wm_rotate_btn.click(fn=wm_rotate_key, inputs=wm_rotate_confirm,
+                                    outputs=[wm_rotate_result, wm_overview, wm_status])
+
             # ==================================================================
             # Tab: chat
             # ==================================================================

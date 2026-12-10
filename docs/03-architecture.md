@@ -94,6 +94,7 @@ strings that reach the display layer without a translation.
 | Routing | `generate_caddyfile()` | Caddy config with multi-key auth, direct routes, expression matchers |
 | LiteLLM | `update_litellm_config()` | YAML generation from the active models, PostgreSQL setup |
 | API keys | `_litellm_api()`, `_get_litellm_url()` | LiteLLM management API (container IP resolution) |
+| Marking | `watermark_mode()`, `generate_watermark_policy()`, `WATERMARK_LITELLM_CALLBACK`, `WATERMARK_DETECTOR_SERVER` | Watermark flag and key file, LiteLLM policy, detector; see [design/watermarking.md](design/watermarking.md) |
 | Web UI | `create_app()` | Gradio interface: tabs, event handlers, live updates |
 
 ## Routing architecture

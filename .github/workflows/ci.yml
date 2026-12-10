@@ -22,6 +22,22 @@ jobs:
       - name: Compile Python sources
         run: python -m py_compile manager.py tools/check-i18n.py
 
+      - name: Compile the embedded container programs
+        run: |
+          python - <<'EOF'
+          import ast
+          tree = ast.parse(open("manager.py", encoding="utf-8").read())
+          wanted = {"WATERMARK_LITELLM_CALLBACK", "WATERMARK_DETECTOR_SERVER"}
+          found = set()
+          for node in tree.body:
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) \
+                      and node.targets[0].id in wanted:
+                  compile(ast.literal_eval(node.value), node.targets[0].id, "exec")
+                  found.add(node.targets[0].id)
+          assert found == wanted, f"missing: {wanted - found}"
+          print("embedded programs compile:", ", ".join(sorted(found)))
+          EOF
+
       - name: Check shell syntax
         run: bash -n install.sh
 

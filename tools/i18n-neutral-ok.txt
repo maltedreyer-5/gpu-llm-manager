@@ -239,3 +239,18 @@ dense_expert_split
 https://huggingface.co/
 Typ x
 RUN (command -v uv >/dev/null 2>&1 && uv pip install --no-cache --python "$(command -v python3)" x) || pip install --no-cache-dir --break-system-packages x
+detector
+/run/watermark/x.key
+/app/config.yaml
+/app/watermark_policy.py
+/app/wm_policy
+algorithm
+context_width
+enforce
+key_file
+http://x:x
+--watermark-config
+detector.json
+watermark_policy.py
+policy.json
+watermark

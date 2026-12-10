@@ -417,6 +417,23 @@ Checks downloaded model repositories for security risks before deployment:
 - prerequisite: the model has to be in the cache already (pre-download)
 - result is a Markdown report with a copy button
 
+### 25. Marking of AI-generated content
+
+Text and audio that models generate can be marked in a machine-readable way:
+
+- **text:** vLLM embeds a statistical watermark while sampling. Each model has
+  one mode: off, strict (enforced by vLLM, no exceptions) or managed (marked,
+  exceptions through explicitly approved aliases)
+- **audio:** vLLM-Omni marks generated audio with AudioSeal
+- a table in the Marking tab shows per model and alias what happens to the
+  output and who can use it, together with live counters
+- a detector container checks text against every model and key profile that
+  ever marked output; it can be published over HTTPS with per-requester
+  detection keys
+- a self-test and an exportable evidence report
+
+Design background and limits: [design/watermarking.md](design/watermarking.md).
+
 ## Usage
 
 ### Access
@@ -452,6 +469,7 @@ ssh -L 7860:localhost:7860 user@gpu-server
 | Monitoring | Prometheus + Grafana (start/stop/config/retention/dashboards) |
 | Benchmark | Performance tests (TTFT, latency, throughput) |
 | Security | Scan a model repository for malicious code before deployment |
+| Marking | Watermark mode per model, detector, self-test, evidence report |
 | Chat | Built-in chat test |
 
 ### Typical workflow
@@ -570,5 +588,7 @@ LongCat-Image
   HTTPS/Caddy
 - vLLM-Omni requires its own image line, versioned independently of standard
   vLLM
+- marking: images are not marked; audio marking can be switched off by the
+  client of a direct route; short or heavily edited text may not be detectable
 - vision models: vLLM cannot fetch external image URLs, so clients have to send
   base64 data URIs

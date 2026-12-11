@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 528" width="1040" height="528" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How marked text is produced</title>
+  <desc id="d">One marking setting per model with three values, and the path of a request from the client through Caddy and LiteLLM to the model, which marks the text with a secret key.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#57606a"/></marker>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect width="1040" height="528" fill="#ffffff"/>
+  <text x="32" y="40" font-size="13" font-weight="600" fill="#57606a" letter-spacing="0.6">ONE SETTING PER MODEL</text>
+  <rect x="32" y="56" width="312" height="92" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="48" y="81" font-size="14.5" font-weight="600" fill="#1f2328">Off</text>
+  <text x="328" y="81" font-size="12" fill="#57606a" text-anchor="end">default</text>
+  <text x="48" y="103" font-size="12.5" fill="#424a53">Output is not marked.</text>
+  <text x="48" y="120" font-size="12.5" fill="#424a53">Nothing is configured or started.</text>
+  <rect x="364" y="56" width="312" height="92" rx="8" fill="#ddf4ff" stroke="#54aeff"/>
+  <text x="380" y="81" font-size="14.5" font-weight="600" fill="#1f2328">Managed</text>
+  <text x="380" y="103" font-size="12.5" fill="#424a53">Marked. Exceptions are possible:</text>
+  <text x="380" y="120" font-size="12.5" fill="#424a53">temperature 0, and aliases released</text>
+  <text x="380" y="137" font-size="12.5" fill="#424a53">for selected keys (agents, code).</text>
+  <rect x="696" y="56" width="312" height="92" rx="8" fill="#dafbe1" stroke="#4ac26b"/>
+  <text x="712" y="81" font-size="14.5" font-weight="600" fill="#1f2328">Strict</text>
+  <text x="712" y="103" font-size="12.5" fill="#424a53">Always marked. The model server</text>
+  <text x="712" y="120" font-size="12.5" fill="#424a53">enforces it; there is no opt-out</text>
+  <text x="712" y="137" font-size="12.5" fill="#424a53">and no exception.</text>
+  <text x="32" y="196" font-size="13" font-weight="600" fill="#57606a" letter-spacing="0.6">HOW MARKED TEXT IS PRODUCED</text>
+  <rect x="32" y="232" width="120" height="64" rx="8" fill="#ffffff" stroke="#8c959f"/>
+  <text x="48" y="257" font-size="14.5" font-weight="600" fill="#1f2328">Client</text>
+  <text x="48" y="279" font-size="12.5" fill="#424a53">API key</text>
+  <rect x="204" y="216" width="208" height="96" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="220" y="241" font-size="14.5" font-weight="600" fill="#1f2328">Caddy</text>
+  <text x="220" y="263" font-size="12.5" fill="#424a53">HTTPS entry point: records</text>
+  <text x="220" y="280" font-size="12.5" fill="#424a53">which route the request</text>
+  <text x="220" y="297" font-size="12.5" fill="#424a53">came in on</text>
+  <rect x="464" y="216" width="232" height="96" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="480" y="241" font-size="14.5" font-weight="600" fill="#1f2328">LiteLLM</text>
+  <text x="480" y="263" font-size="12.5" fill="#424a53">gateway: applies the marking</text>
+  <text x="480" y="280" font-size="12.5" fill="#424a53">policy of the model, removes</text>
+  <text x="480" y="297" font-size="12.5" fill="#424a53">a client opt-out</text>
+  <rect x="748" y="216" width="260" height="96" rx="8" fill="#fff8c5" stroke="#d4a72c"/>
+  <text x="764" y="241" font-size="14.5" font-weight="600" fill="#1f2328">vLLM · model</text>
+  <text x="764" y="263" font-size="12.5" fill="#424a53">chooses each token with the</text>
+  <text x="764" y="280" font-size="12.5" fill="#424a53">secret key: the text reads the</text>
+  <text x="764" y="297" font-size="12.5" fill="#424a53">same, the choices carry a pattern</text>
+  <path d="M152 264 H200" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M412 264 H460" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M696 264 H744" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M800 312 V352 H92 V300" stroke="#57606a" stroke-width="1.6" fill="none" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <rect x="300" y="338" width="320" height="28" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="460.0" y="357" font-size="12.5" fill="#424a53" text-anchor="middle">marked text, labelled as AI-generated</text>
+  <rect x="748" y="396" width="260" height="50" rx="8" fill="#ffffff" stroke="#d4a72c" stroke-dasharray="4 3"/>
+  <text x="764" y="421" font-size="14.5" font-weight="600" fill="#1f2328">Secret key</text>
+  <text x="992" y="421" font-size="12.5" fill="#424a53" text-anchor="end">stays on the server</text>
+  <path d="M940 396 V316" stroke="#9a6700" stroke-width="1.6" fill="none" marker-end="url(#k)"/>
+  <text x="520" y="486" font-size="13" font-style="italic" fill="#424a53" text-anchor="middle">Figure 1: Producing marked text. The marking setting of a model and the path of a request to the model.</text>
+  <text x="520" y="506" font-size="10.5" fill="#8c959f" text-anchor="middle">https://github.com/maltedreyer-5/gpu-llm-manager</text>
+</svg>

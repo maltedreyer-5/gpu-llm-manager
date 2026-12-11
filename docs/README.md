@@ -13,6 +13,8 @@ Documentation for the GPU LLM Manager.
 - **Installing?** [Installation and setup](02-installation.md).
 - **Day-to-day operation?** The [operations manual](06-operations-manual.md) is
   the central reference, with the [glossary](07-glossary.md) alongside it.
+- **Marking AI-generated output?** [Marking of AI-generated content](08-marking.md)
+  gives the overview with diagrams.
 - **Technical detail or debugging?**
   [Architecture and internals](03-architecture.md).
 
@@ -27,6 +29,7 @@ Documentation for the GPU LLM Manager.
 | [05-docker-images.md](05-docker-images.md) | Image builds and the recipe mechanism |
 | [06-operations-manual.md](06-operations-manual.md) | Step-by-step instructions for common tasks |
 | [07-glossary.md](07-glossary.md) | Concepts and an alphabetical reference |
+| [08-marking.md](08-marking.md) | Marking of AI-generated text and audio: modes, request path, detection, settings |
 | [design/](design/) | Design notes: why several features are shaped the way they are |
 
 Release notes are in [CHANGELOG.md](../CHANGELOG.md).

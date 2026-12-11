@@ -2,7 +2,8 @@
 
 > Why the feature is shaped the way it is, and what it deliberately does not
 > do. For usage instructions see the
-> [operations manual, section 17](../06-operations-manual.md#17-marking).
+> [operations manual, section 17](../06-operations-manual.md#17-marking);
+> for an overview with diagrams see [08-marking.md](../08-marking.md).
 >
 > Not legal advice. The feature implements a technical mechanism for marking
 > synthetic output in a machine-readable way, as Article 50(2) of the EU AI

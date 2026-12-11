@@ -342,14 +342,14 @@ containers. The check itself is read-only.
 
 ### 22. Per-model vLLM version (mixed operation)
 
-Each model can carry its own **vLLM version** - a Docker tag such as `v0.27.0`.
+Each model can carry its own **vLLM version** - a Docker tag such as `v0.34.0`.
 Empty means: use the global default from the Updates tab.
 
 - resolution happens centrally: `image_override` -> per-model version -> global
   version -> fallback constant
 - for Omni models (TTS, image) the value names the `vllm/vllm-omni` tag
 - for recipe models (STT) the recipe base tag follows the per-model version,
-  producing e.g. `vllm/vllm-openai:v0.27.0-whisper`
+  producing e.g. `vllm/vllm-openai:v0.34.0-whisper`
 - the status table shows the target version in the **vLLM** column (pinned
   models are marked) and, where they differ, the actual version of the running
   container
@@ -433,7 +433,8 @@ Text and audio that models generate can be marked in a machine-readable way:
   detection keys
 - a self-test and an exportable evidence report
 
-Design background and limits: [design/watermarking.md](design/watermarking.md).
+Overview with diagrams: [08-marking.md](08-marking.md). Design background
+and limits: [design/watermarking.md](design/watermarking.md).
 
 ## Usage
 

@@ -279,7 +279,8 @@ curl -X POST https://<host>/models/qwen3-tts/v1/audio/speech \
 ## 4. Deploy a new reranker model
 
 Rerankers (scoring models for RAG) are their own model type. They use the
-standard vLLM image and are reached through LiteLLM at `/v1/rerank`, with the
+standard vLLM image and are reached through LiteLLM at `/v1/rerank` (or
+`/v2/rerank` for Cohere-style clients), with the
 same keys, limits and spend tracking as chat models.
 
 ### Step 1: pick the right model variant

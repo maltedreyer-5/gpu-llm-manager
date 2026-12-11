@@ -41,19 +41,28 @@ it with `--accept-neutral` and then review what was added.
 
 ## Before opening a pull request
 
-There is no test suite beyond the i18n checker. "Verified" means these four
-commands pass:
+"Verified" means these five commands pass:
 
 ```bash
 python3 -m py_compile manager.py tools/check-i18n.py
 bash -n install.sh
 python3 -c "import json; json.load(open('i18n/en.json'))"
 python3 tools/check-i18n.py
+python3 -m unittest discover -s tests
 ```
 
-CI runs the same four. Note what `py_compile` does **not** catch: it checks
-syntax only, not whether names exist at runtime. Code that compiles can still
-crash on startup with a `NameError`. If you can, run the manager against real
+CI runs the same five. The tests in `tests/` follow requests through the
+generated Caddyfile and LiteLLM config (which key opens which route, unusual
+paths, names and ports across the layers); they need the packages from
+`requirements.txt` and no Docker. When you change routing, extend the key
+table in `tests/test_request_path.py`. If the generator starts to use a Caddy
+directive that `tests/caddy_sim.py` does not model, the tests fail on purpose:
+add the directive there, following the Caddy source.
+
+Note what these checks do **not** catch: nothing is started. Code that
+compiles can still crash on startup with a `NameError`, and a Caddyfile that
+passes the tests can still be rejected by Caddy. If you can, run
+`caddy validate` on the generated Caddyfile and run the manager against real
 hardware and confirm `systemctl is-active` before and after.
 
 ## Architecture constraints worth knowing

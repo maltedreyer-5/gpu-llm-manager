@@ -143,6 +143,31 @@ respond @ctl_voxtral_tts "Not found" 404
 Metrics, health and the engine control endpoints of vLLM-Omni stay on the
 Docker network.
 
+### Canonical paths only
+
+Caddy matches a path in its normalised form but forwards it as it was sent.
+Every site block therefore starts with a guard that takes paths with dot
+segments or empty segments (`/v1/../x`, `/x/%2e%2e/v1/y`, `//v1/x`) out of
+routing; they end in the catch-all (403 on the main hostname, 404 on an alias
+hostname). An upstream only ever sees the path that the matching route names.
+
+### One name per container
+
+`vllm_container_name()` derives the Docker name of a model or replica
+(`vllm-<name>`, `vllm-<name>-<i>`). The container start, the Caddy upstreams
+and the `api_base` entries of the LiteLLM config all call it.
+
+### Request-path tests
+
+`tests/test_request_path.py` generates the Caddyfile and the LiteLLM config
+for one scenario and follows requests through them: Caddy is interpreted by
+`tests/caddy_sim.py` (the subset of Caddy the generator uses, taken from the
+Caddy source), LiteLLM is reduced to its key check and route classes, and the
+container layer is the arguments the manager passes to Docker. The tests hold
+a table of which key reaches which route, send unusual paths and headers
+through every route, and compare names and ports across the layers. They do
+not replace `caddy validate` on a host.
+
 ### Open access routing
 
 For models with `open_access: true` the manager generates an additional Caddy
@@ -169,7 +194,8 @@ For migrated servers the manager generates separate Caddy server blocks:
 
 ```
 llm3.example.org {
-    /v1/* -> Caddy replaces the header: Authorization: Bearer <VIRTUAL_KEY>
+    /v1/*, /v2/rerank
+          -> Caddy replaces the header: Authorization: Bearer <VIRTUAL_KEY>
           -> LiteLLM validates the virtual key (only model "llm3" allowed)
     /*    -> 404 (no access to other endpoints)
 }
@@ -178,7 +204,9 @@ llm3.example.org {
 The virtual key is restricted to exactly one model, so other models on the
 same server are unreachable through the alias hostname. The key is generated
 when the alias is created and deleted when it is removed. This works the same
-way for chat, vision, embedding and reranker models.
+way for chat, vision, embedding and reranker models. Models on a direct route
+(STT, TTS, image generation) cannot get an alias hostname. The hostname has to
+be a plain DNS name other than the main hostname.
 
 ## MIG management
 

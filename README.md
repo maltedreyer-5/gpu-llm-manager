@@ -18,6 +18,7 @@ Gradio UI, available in **German and English** (`/de` and `/en`).
   safety checks
 - OpenAI-compatible endpoint via LiteLLM: virtual keys, rate limits, per-model
   aliases, cost tracking
+- Watermarking of AI-generated text and audio with a detector, self-test and evidence report.
 - Benchmark reports (TTFT/TPOT/percentiles), energy sessions (Wh per 1,000
   tokens), scenario explorer for VRAM planning
 - Static security scan of downloaded model repositories (pickle, network calls,

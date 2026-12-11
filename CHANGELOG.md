@@ -31,6 +31,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Updates tab shows the built-in default version of each component.
 - The RPM limit of an alias hostname is passed to LiteLLM as `rpm_limit`.
 
+- Caddy forwards canonical paths only. A path with dot segments or empty
+  segments (`/v1/../x`, `//v1/x`) is answered with 403 on the main hostname
+  and 404 on an alias hostname.
+- `/v2/rerank` is served next to `/v1/rerank` on the main hostname and on
+  alias hostnames.
+- One function names the vLLM containers for the container start, the Caddy
+  upstreams and the LiteLLM config. Model names are stored without repeated
+  or leading and trailing hyphens.
+- An alias hostname must be a plain DNS name, differ from the main hostname
+  and point to a model that is served through LiteLLM.
+
+### Added
+
+- `tests/`: requests are followed through the generated Caddyfile, the
+  generated LiteLLM config and the container start arguments. The tests cover
+  which key opens which route, unusual paths and headers, and the agreement of
+  names and ports across the three layers. CI runs them.
+
 ### Removed
 
 - The direct route `/models/<name>/v1/rerank`.

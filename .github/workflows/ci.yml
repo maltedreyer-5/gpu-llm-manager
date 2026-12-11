@@ -38,6 +38,12 @@ jobs:
           print("embedded programs compile:", ", ".join(sorted(found)))
           EOF
 
+      - name: Install the runtime dependencies
+        run: pip install -r requirements.txt
+
+      - name: Follow requests through Caddy, LiteLLM and the containers
+        run: python -m unittest discover -s tests -v
+
       - name: Check shell syntax
         run: bash -n install.sh
 

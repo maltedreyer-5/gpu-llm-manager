@@ -2504,6 +2504,25 @@ if __name__ == "__main__":
 # Docker manager class
 # =============================================================================
 
+def vllm_container_name(name: str) -> str:
+    """Docker name of the vLLM container for a model or replica name.
+
+    The single source for that name: the container start, the Caddy upstreams
+    and the LiteLLM api_base all have to agree on it.
+    """
+    sanitized = re.sub(r'[^a-zA-Z0-9_-]', '-', name.lower())
+    sanitized = re.sub(r'-+', '-', sanitized).strip('-')
+    return f"vllm-{sanitized[:63]}"
+
+
+_HOSTNAME_RE = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
+
+
+def is_valid_hostname(hostname: str) -> bool:
+    """True for a plain DNS name. Anything else must not reach the Caddyfile."""
+    return bool(hostname) and len(hostname) <= 253 and bool(_HOSTNAME_RE.match(hostname))
+
+
 class DockerManager:
     """Manages the Docker containers for vLLM and the infrastructure."""
     
@@ -2576,7 +2595,7 @@ class DockerManager:
     
     def get_container(self, name: str) -> Optional[docker.models.containers.Container]:
         """Fetches a container by name."""
-        container_name = f"vllm-{self._sanitize_name(name)}"
+        container_name = vllm_container_name(name)
         try:
             return self.client.containers.get(container_name)
         except docker.errors.NotFound:
@@ -2987,7 +3006,7 @@ class DockerManager:
         return {"image": resolved.image, "cmd": cmd, "env": env,
                 "device_ids": device_ids, "uses_omni": resolved.uses_omni,
                 "entrypoint": entrypoint, "resolved_image": resolved,
-                "container_name": f"vllm-{self._sanitize_name(model.name)}"}
+                "container_name": vllm_container_name(model.name)}
 
     def _normalize_args(self, cmd: List[str]) -> Tuple[Dict[str, str], set]:
         """Splits a command list into (value flags, boolean flags), ignoring
@@ -3127,7 +3146,7 @@ class DockerManager:
                 continue
             replicas = max(1, getattr(model, "replicas", 1))
             # Names come from the shared helper - identical to the start path
-            expected_names = [f"vllm-{self._sanitize_name(rn)}"
+            expected_names = [vllm_container_name(rn)
                               for rn in get_replica_names(model.name, replicas)]
             managed_names.update(expected_names)
 
@@ -3219,13 +3238,13 @@ class DockerManager:
         except Exception as e:
             return f"❌ config-Eintrag unlesbar: {e}"
 
-        cn = f"vllm-{self._sanitize_name(model.name)}"
+        cn = vllm_container_name(model.name)
         container = self.get_container(model.name)
         if container is None:
             # Try replica 0
             try:
                 container = self.client.containers.get(
-                    f"vllm-{self._sanitize_name(f'{model.name}-0')}")
+                    vllm_container_name(f'{model.name}-0'))
             except Exception:
                 container = None
         if container is None:
@@ -3254,7 +3273,7 @@ class DockerManager:
             replicas = max(1, getattr(model, "replicas", 1))
             running = 0
             for i in range(max(replicas, 16)):
-                nm = f"vllm-{self._sanitize_name(f'{model.name}-{i}')}"
+                nm = vllm_container_name(f'{model.name}-{i}')
                 c = None
                 try:
                     c = self.client.containers.get(nm)
@@ -3307,7 +3326,7 @@ class DockerManager:
 
     def start_vllm_container(self, model: ModelConfig) -> Tuple[bool, str]:
         """Starts a vLLM container for a model."""
-        container_name = f"vllm-{self._sanitize_name(model.name)}"
+        container_name = vllm_container_name(model.name)
 
         # Check whether it is already running
         existing = self.get_container(model.name)
@@ -4900,7 +4919,7 @@ class EnergyMonitor:
             
             # Replica-aware: collect all container names
             replicas = max(1, getattr(model, "replicas", 1))
-            container_names = [f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', rn.lower())}"  #
+            container_names = [vllm_container_name(rn)  #
                                for rn in get_replica_names(model.name, replicas)]
             
             total_prompt = 0
@@ -5335,7 +5354,7 @@ def generate_litellm_config(models: List[ModelConfig], api_key: str, global_time
             self_alias = next((a for a in aliases if a["name"] == model.name), None)
 
             for replica_name in replica_names:
-                r_container = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', replica_name.lower())}"
+                r_container = vllm_container_name(replica_name)
                 r_params = dict(litellm_params)
                 r_params["api_base"] = f"http://{r_container}:8000/v1"
 
@@ -5448,7 +5467,7 @@ def generate_prometheus_config(models: List[ModelConfig], scrape_litellm: bool =
         replicas = max(1, getattr(model, "replicas", 1))
         replica_names = [model.name] if replicas <= 1 else [f"{model.name}-{i}" for i in range(replicas)]
         for idx, rn in enumerate(replica_names):
-            container_name = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', rn.lower())}"
+            container_name = vllm_container_name(rn)
             labels = [f"          model_name: '{model.name}'", f"          model_type: '{model.model_type}'"]
             if replicas > 1:
                 labels.append(f"          replica: '{idx}'")
@@ -5612,6 +5631,15 @@ def create_grafana_provisioning(config_dir: str) -> None:
 # Caddyfile generator
 # =============================================================================
 
+# Only canonical paths are forwarded. Caddy matches on the normalised path but
+# forwards the path as sent, so "/x/%2e%2e/v1/models" or "//v1/models" would
+# match "/v1/*" and reach the upstream in their original form.
+CADDY_PATH_GUARD = """    # Only canonical paths are forwarded (no dot segments, no empty segments)
+    @noncanonical expression `{http.request.uri.path}.contains("/../") || {http.request.uri.path}.endsWith("/..") || {http.request.uri.path}.contains("/./") || {http.request.uri.path}.endsWith("/.") || {http.request.uri.path}.contains("//")`
+    rewrite @noncanonical /_rejected
+"""
+
+
 def caddy_watermark_settings(app_config) -> Optional[dict]:
     """Argument for generate_caddyfile: the detection keys, or None if detection is not public."""
     if not getattr(app_config, "watermark_detection_public", False):
@@ -5676,7 +5704,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         max_size 300MB
     }}
 
-"""
+{CADDY_PATH_GUARD}"""
     
     # Direct routes: every non-LiteLLM model gets /models/<n>/*
     # Auth: master key + all direct-route keys. Only the inference API under
@@ -5701,7 +5729,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
             if getattr(model, "replicas", 1) > 1:
                 continue
             
-            container_name = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', model.name.lower())}"
+            container_name = vllm_container_name(model.name)
             safe_name = re.sub(r'[^a-zA-Z0-9_]', '_', model.name.lower())
             
             # Auth matcher: a single key, or an expression with several
@@ -5841,6 +5869,17 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
         }}
     }}
 
+    # Cohere-style rerank path, served by LiteLLM next to /v1/rerank
+    handle /v2/rerank {{
+        reverse_proxy litellm-proxy:4000 {{
+            header_up -X-LLM-Manager-Route
+            transport http {{
+                read_timeout 300s
+                write_timeout 300s
+            }}
+        }}
+    }}
+
     handle /health/* {{
         reverse_proxy litellm-proxy:4000
     }}
@@ -5857,7 +5896,7 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
     if alias_hostnames and models:
         for alias in alias_hostnames:
             ah = alias.get("hostname", "")
-            if not ah:
+            if not is_valid_hostname(ah) or ah == hostname:
                 continue
             alias_model = alias.get("model", "")
 
@@ -5875,7 +5914,18 @@ def generate_caddyfile(hostname: str, email: str, admin_ips: List[str] = None,
 
 # Alias: {ah} -> model: {alias_model}
 {ah} {{{tls_block}
+{CADDY_PATH_GUARD}
     handle /v1/* {{
+        reverse_proxy litellm-proxy:4000 {{
+            header_up Authorization "Bearer {vk}"
+            header_up -X-LLM-Manager-Route
+            transport http {{
+                read_timeout 600s
+                write_timeout 600s
+            }}
+        }}
+    }}
+    handle /v2/rerank {{
         reverse_proxy litellm-proxy:4000 {{
             header_up Authorization "Bearer {vk}"
             header_up -X-LLM-Manager-Route
@@ -6842,7 +6892,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             replicas = max(1, getattr(model, "replicas", 1))
             names = _get_replica_names(model.name, replicas)
             for rname in names:
-                cname = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', rname.lower())}"
+                cname = vllm_container_name(rname)
                 try:
                     container = docker_mgr.client.containers.get(cname)
                     if container.status == "running":
@@ -7009,6 +7059,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
         
         name = name.strip().lower().replace(" ", "-")
         name = re.sub(r'[^a-z0-9_-]', '', name)
+        name = re.sub(r'-+', '-', name).strip('-')
         
         if not name:
             return _t("❌ Ungültiger Modellname"), get_models_table(), refresh_status()
@@ -8377,11 +8428,19 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             return _t("❌ Modellname ist erforderlich")
         hostname = hostname.strip().lower()
         model_name = model_name.strip()
+
+        # The hostname becomes a site address in the Caddyfile
+        if not is_valid_hostname(hostname):
+            return _t("❌ Ungültiger Hostname (nur Buchstaben, Zahlen, Bindestriche und Punkte erlaubt)")
+        if hostname == (config_mgr.config.https_hostname or "").strip().lower():
+            return _t("❌ Der Alias darf nicht der Haupt-Hostname sein")
         
         # Check whether the model exists
         model = config_mgr.get_model(model_name)
         if not model:
             return _tf("❌ Modell '{model_name}' nicht gefunden", model_name=model_name)
+        if not MODEL_TYPE_DEFAULTS.get(model.model_type, {}).get("litellm_routing", True):
+            return _tf("❌ Modell '{model_name}' läuft über eine Direkt-Route (/models/{model_name}/v1) und kann keinen Alias-Hostnamen bekommen", model_name=model_name)
         
         # Check whether the alias already exists
         for alias in config_mgr.config.alias_hostnames:
@@ -8910,7 +8969,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
             candidates = [f"{model_name}-{i}" for i in range(replicas)]
         
         for name in candidates:
-            container_name = f"vllm-{re.sub(r'[^a-zA-Z0-9_-]', '-', name.lower())}"
+            container_name = vllm_container_name(name)
             try:
                 container = docker_mgr.client.containers.get(container_name)
                 if container.status != "running":

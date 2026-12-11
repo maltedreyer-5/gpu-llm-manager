@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 394" width="1040" height="394" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How a text is checked</title>
+  <desc id="d">The operator in the manager and, optionally, third parties over HTTPS send a text to the detector container, which tests it with the secret key and answers with one of three verdicts.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#57606a"/></marker>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect width="1040" height="394" fill="#ffffff"/>
+  <text x="32" y="40" font-size="13" font-weight="600" fill="#57606a" letter-spacing="0.6">HOW A TEXT IS CHECKED</text>
+  <rect x="32" y="60" width="212" height="74" rx="8" fill="#ffffff" stroke="#8c959f"/>
+  <text x="48" y="85" font-size="14.5" font-weight="600" fill="#1f2328">Operator</text>
+  <text x="48" y="107" font-size="12.5" fill="#424a53">Marking tab: check a text,</text>
+  <text x="48" y="124" font-size="12.5" fill="#424a53">self-test, evidence report</text>
+  <rect x="32" y="170" width="212" height="74" rx="8" fill="#ffffff" stroke="#8c959f"/>
+  <text x="48" y="195" font-size="14.5" font-weight="600" fill="#1f2328">Third party</text>
+  <text x="228" y="195" font-size="12" fill="#57606a" text-anchor="end">optional</text>
+  <text x="48" y="217" font-size="12.5" fill="#424a53">over HTTPS,</text>
+  <text x="48" y="234" font-size="12.5" fill="#424a53">with a detection key</text>
+  <rect x="300" y="170" width="160" height="74" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="316" y="195" font-size="14.5" font-weight="600" fill="#1f2328">Caddy</text>
+  <text x="316" y="217" font-size="12.5" fill="#424a53">checks the</text>
+  <text x="316" y="234" font-size="12.5" fill="#424a53">detection key</text>
+  <rect x="520" y="96" width="236" height="112" rx="8" fill="#fff8c5" stroke="#d4a72c"/>
+  <text x="536" y="121" font-size="14.5" font-weight="600" fill="#1f2328">Detector</text>
+  <text x="536" y="143" font-size="12.5" fill="#424a53">own container, no GPU:</text>
+  <text x="536" y="160" font-size="12.5" fill="#424a53">tests the tokens of the text</text>
+  <text x="536" y="177" font-size="12.5" fill="#424a53">for the pattern of the key;</text>
+  <text x="536" y="194" font-size="12.5" fill="#424a53">the text is not stored</text>
+  <path d="M244 97 H470 V130 H516" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <text x="356" y="89" font-size="12" fill="#57606a" text-anchor="middle">text</text>
+  <path d="M244 207 H296" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <text x="270" y="199" font-size="12" fill="#57606a" text-anchor="middle">text</text>
+  <path d="M460 207 H490 V174 H516" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <rect x="520" y="262" width="236" height="50" rx="8" fill="#ffffff" stroke="#d4a72c" stroke-dasharray="4 3"/>
+  <text x="536" y="287" font-size="14.5" font-weight="600" fill="#1f2328">Secret key</text>
+  <text x="740" y="287" font-size="12.5" fill="#424a53" text-anchor="end">same as for marking</text>
+  <path d="M638 262 V212" stroke="#9a6700" stroke-width="1.6" fill="none" marker-end="url(#k)"/>
+  <rect x="812" y="96" width="196" height="34" rx="8" fill="#dafbe1" stroke="#4ac26b"/>
+  <text x="826" y="118" font-size="13" font-weight="600" fill="#1f2328">Watermark detected</text>
+  <rect x="812" y="136" width="196" height="34" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="826" y="158" font-size="13" font-weight="600" fill="#1f2328">Not detected</text>
+  <rect x="812" y="176" width="196" height="34" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="826" y="198" font-size="13" font-weight="600" fill="#1f2328">Text too short</text>
+  <path d="M756 152 H808" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <text x="520" y="352" font-size="13" font-style="italic" fill="#424a53" text-anchor="middle">Figure 2: Checking a text. Operator and third parties ask the detector, which answers with a verdict.</text>
+  <text x="520" y="372" font-size="10.5" fill="#8c959f" text-anchor="middle">https://github.com/maltedreyer-5/gpu-llm-manager</text>
+</svg>

@@ -44,6 +44,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `docs/08-marking.md`: a reference chapter on marking with three diagrams
+  (producing marked text, checking a text, audio).
 - `tests/`: requests are followed through the generated Caddyfile, the
   generated LiteLLM config and the container start arguments. The tests cover
   which key opens which route, unusual paths and headers, and the agreement of

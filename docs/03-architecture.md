@@ -275,7 +275,7 @@ Resolution order (the first matching rule wins):
 | # | Source | Example | `source` |
 |---|--------|---------|----------|
 | 1 | the model's `image_override` | `my-registry/vllm:dev` | `override` |
-| 2 | the model's `vllm_version` | `v0.27.0` -> `vllm/vllm-openai:v0.27.0` | `model` |
+| 2 | the model's `vllm_version` | `v0.34.0` -> `vllm/vllm-openai:v0.34.0` | `model` |
 | 3 | the global version in `config.json` | `vllm_version` / `vllm_omni_version` | `global` |
 | 4 | the `DEFAULT_*_IMAGE` constant | fallback in code | `default` |
 
@@ -285,8 +285,8 @@ For Omni models (`uses_omni_runtime`) `vllm_version` names the
 `ResolvedImage` distinguishes `image` (what to actually use, recipe suffix
 included) from `base_image` (the pull target, without the suffix). For recipe
 models the base tag follows the **resolved per-model version** rather than the
-global default: an STT model with `vllm_version = v0.27.0` expects and builds
-`vllm/vllm-openai:v0.27.0-whisper`. Recipe images are always built, never
+global default: an STT model with `vllm_version = v0.34.0` expects and builds
+`vllm/vllm-openai:v0.34.0-whisper`. Recipe images are always built, never
 pulled.
 
 **Mixed operation.** This is what lets a single model move to a different vLLM

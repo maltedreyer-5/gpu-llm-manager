@@ -846,7 +846,7 @@ one model gets its own tag.
 ### Procedure
 
 1. **Set the version.** In the add tab, or under manage -> edit parameters, set
-   the **vLLM version (optional)** field, e.g. `v0.27.0`. The field accepts
+   the **vLLM version (optional)** field, e.g. `v0.34.0`. The field accepts
    free text; the suggestion list comes from Docker Hub.
 2. **Save.** The result message names the resolved target image and points out
    when the per-model and global versions sit on different minor lines. That is
@@ -861,7 +861,7 @@ one model gets its own tag.
 ### What happens automatically
 
 - **Recipe models (STT).** The recipe base tag follows the per-model version,
-  so `v0.27.0` becomes `vllm/vllm-openai:v0.27.0-whisper`. If the image is
+  so `v0.34.0` becomes `vllm/vllm-openai:v0.34.0-whisper`. If the image is
   missing the manager builds it on start.
 - **Omni models.** The value names the `vllm/vllm-omni` tag.
 - **Later global updates.** "Apply all updates" leaves the pinned model alone
@@ -951,8 +951,8 @@ after rolling out.
 ## 17. Mark AI-generated content
 
 **When:** text or audio that leaves the server has to be recognisable as
-AI-generated. Background and limits:
-[design/watermarking.md](design/watermarking.md).
+AI-generated. Overview with diagrams: [08-marking.md](08-marking.md).
+Background and limits: [design/watermarking.md](design/watermarking.md).
 
 Everything happens in the **Marking** tab. Its table is the reference: one row
 per name under which a model can be reached, with what happens to the output

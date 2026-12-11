@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 448" width="1040" height="448" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How marked audio is produced</title>
+  <desc id="d">Speech models have the settings off and strict. A request goes from the client through Caddy directly to the vLLM-Omni speech model, where AudioSeal adds an inaudible mark to the synthesised audio.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#57606a"/></marker>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect width="1040" height="448" fill="#ffffff"/>
+  <text x="32" y="40" font-size="13" font-weight="600" fill="#57606a" letter-spacing="0.6">ONE SETTING PER SPEECH MODEL</text>
+  <rect x="32" y="56" width="312" height="76" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="48" y="81" font-size="14.5" font-weight="600" fill="#1f2328">Off</text>
+  <text x="328" y="81" font-size="12" fill="#57606a" text-anchor="end">default</text>
+  <text x="48" y="103" font-size="12.5" fill="#424a53">Audio is not marked.</text>
+  <rect x="364" y="56" width="312" height="76" rx="8" fill="#dafbe1" stroke="#4ac26b"/>
+  <text x="380" y="81" font-size="14.5" font-weight="600" fill="#1f2328">Strict</text>
+  <text x="380" y="103" font-size="12.5" fill="#424a53">Marked; a request fails rather than</text>
+  <text x="380" y="120" font-size="12.5" fill="#424a53">returning unmarked audio.</text>
+  <text x="32" y="180" font-size="13" font-weight="600" fill="#57606a" letter-spacing="0.6">HOW MARKED AUDIO IS PRODUCED</text>
+  <rect x="32" y="216" width="120" height="64" rx="8" fill="#ffffff" stroke="#8c959f"/>
+  <text x="48" y="241" font-size="14.5" font-weight="600" fill="#1f2328">Client</text>
+  <text x="48" y="263" font-size="12.5" fill="#424a53">API key</text>
+  <rect x="204" y="200" width="208" height="96" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="220" y="225" font-size="14.5" font-weight="600" fill="#1f2328">Caddy</text>
+  <text x="220" y="247" font-size="12.5" fill="#424a53">HTTPS entry point: checks</text>
+  <text x="220" y="264" font-size="12.5" fill="#424a53">the key and forwards straight</text>
+  <text x="220" y="281" font-size="12.5" fill="#424a53">to the speech model</text>
+  <rect x="464" y="184" width="544" height="128" rx="8" fill="#ffffff" stroke="#8c959f"/>
+  <text x="480" y="208" font-size="14.5" font-weight="600" fill="#1f2328">vLLM-Omni · speech model</text>
+  <rect x="480" y="222" width="236" height="76" rx="8" fill="#f6f8fa" stroke="#8c959f"/>
+  <text x="496" y="247" font-size="14.5" font-weight="600" fill="#1f2328">Speech synthesis</text>
+  <text x="496" y="269" font-size="12.5" fill="#424a53">text becomes audio</text>
+  <rect x="756" y="222" width="236" height="76" rx="8" fill="#fff8c5" stroke="#d4a72c"/>
+  <text x="772" y="247" font-size="14.5" font-weight="600" fill="#1f2328">AudioSeal</text>
+  <text x="772" y="269" font-size="12.5" fill="#424a53">adds an inaudible mark</text>
+  <text x="772" y="286" font-size="12.5" fill="#424a53">to the audio signal</text>
+  <path d="M152 248 H200" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M412 248 H460" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M716 260 H752" stroke="#57606a" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M874 312 V352 H92 V284" stroke="#57606a" stroke-width="1.6" fill="none" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <rect x="380" y="338" width="200" height="28" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="480.0" y="357" font-size="12.5" fill="#424a53" text-anchor="middle">marked audio</text>
+  <text x="520" y="406" font-size="13" font-style="italic" fill="#424a53" text-anchor="middle">Figure 3: Producing marked audio. The marking setting of a speech model and the path of a request.</text>
+  <text x="520" y="426" font-size="10.5" fill="#8c959f" text-anchor="middle">https://github.com/maltedreyer-5/gpu-llm-manager</text>
+</svg>

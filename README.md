@@ -58,6 +58,7 @@ vulnerability.
 - [System impact](docs/04-system-impact.md) — what it changes, and how to undo it
 - [Operations manual](docs/06-operations-manual.md) — step-by-step procedures
 - [Glossary](docs/07-glossary.md)
+- [Marking of AI-generated content](docs/08-marking.md) — modes, request path, detection
 - [Changelog](CHANGELOG.md)
 
 ## Contributing

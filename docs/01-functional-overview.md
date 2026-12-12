@@ -68,7 +68,7 @@ embedding and reranker models is `--runner pooling`.
 ### 4. Model management
 
 - **Add a model:** HuggingFace model ID, GPU/MIG assignment, model type,
-  quantisation (auto/fp8/awq/gptq/bitsandbytes), maximum context length, extra
+  quantisation (auto/fp8/awq/gptq), maximum context length, extra
   args, extra environment variables
 - **Start/stop:** every model runs in its own Docker container
 - **GPU assignment:** free GPUs and MIG instances are colour-coded; NVLink

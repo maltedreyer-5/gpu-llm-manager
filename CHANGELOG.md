@@ -30,6 +30,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   image versions in `config.json` empty, so the manager defaults apply.
 - The Updates tab shows the built-in default version of each component.
 - The RPM limit of an alias hostname is passed to LiteLLM as `rpm_limit`.
+- The Grafana panels for Omni models read the `vllm_omni:` metric family of
+  vLLM-Omni 0.34.
+- The quantisation choices are auto, fp8, awq and gptq, the methods vLLM 0.35
+  accepts from that list.
+- The check of the extra arguments knows the tool-call parsers of vLLM 0.35
+  and names `--task` and `--stage-configs-path` as no longer accepted.
 
 - Caddy forwards canonical paths only. A path with dot segments or empty
   segments (`/v1/../x`, `//v1/x`) is answered with 403 on the main hostname

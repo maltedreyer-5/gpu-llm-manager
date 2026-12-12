@@ -1129,8 +1129,8 @@ def _image_repo(image: str) -> str:
 def model_uses_omni_runtime(model) -> bool:
     """True if the model uses the vLLM-Omni runtime (TTS / image generation).
 
-    Omni containers export ``vllm:omni_*`` metrics EXCLUSIVELY; in particular
-    they have no token counters.
+    Omni containers export their own ``vllm_omni:*`` metric family, which the
+    token-based evaluations of the manager do not read.
     """
     type_defaults = MODEL_TYPE_DEFAULTS.get(getattr(model, "model_type", ""), {})
     return bool(type_defaults.get("uses_omni_runtime", False))
@@ -1578,10 +1578,20 @@ class ResolvedImage:
 # Transformers 5.8". The Transformers requirement cannot be derived from the
 # hf_model_id - such a rule would be guessed, not checked.
 
+# Parser names of vLLM 0.35 (vllm/tool_parsers), plus two of earlier lines.
 KNOWN_TOOL_CALL_PARSERS = {
-    "hermes", "qwen3_coder", "qwen3_xml", "kimi_k2", "mistral", "llama3_json",
-    "llama4_json", "granite", "internlm", "jamba", "phi4_mini_json",
-    "pythonic", "deepseek_v3", "glm45", "minimax", "step3",
+    "apertus", "beam", "cohere_command3", "cohere_command4", "deepseek_v3",
+    "deepseek_v31", "deepseek_v32", "deepseek_v4", "deepseek_v41", "dots",
+    "ernie45", "functiongemma", "gemma4", "gigachat3", "glm45", "glm47",
+    "granite", "granite-20b-fc", "granite4", "granite_toolcall_parser",
+    "hermes", "hf", "hunyuan_a13b", "hy_v3", "hy_v4", "inkling", "internlm",
+    "jamba", "k2_horizon", "kimi_k2", "kimi_k3", "lfm2", "ling3",
+    "llama3_json", "llama4_json", "llama4_pythonic", "longcat", "mimo",
+    "minicpm5", "minimax", "minimax_m2", "minimax_m3", "mistral", "muse",
+    "muse_glimmer", "musespark", "olmo3", "openai", "phi4_mini_json", "plamo3",
+    "poolside_v1", "pythonic", "qwen3_coder", "qwen3_json", "qwen3_xml",
+    "ripple", "seed_oss", "step3", "step3p5", "step5", "xlam", "zaya",
+    "zaya_xml",
 }
 
 
@@ -1600,8 +1610,15 @@ def _extra_arg_value(extra_args: str, flag: str) -> Optional[str]:
 
 def _rule_task_deprecated(model, version):
     if "--task" in (getattr(model, "extra_args", "") or ""):
-        return ("`--task` in den Extra-Argumenten ist veraltet — "
-                "stattdessen `--runner` verwenden.")
+        return ("`--task` in den Extra-Argumenten wird von vLLM nicht mehr akzeptiert — "
+                "stattdessen `--runner pooling` verwenden.")
+    return None
+
+
+def _rule_stage_configs_removed(model, version):
+    if "--stage-configs-path" in (getattr(model, "extra_args", "") or ""):
+        return ("`--stage-configs-path` in den Extra-Argumenten wird von vLLM-Omni nicht mehr "
+                "akzeptiert — stattdessen `--deploy-config` verwenden.")
     return None
 
 
@@ -1615,6 +1632,7 @@ def _rule_unknown_tool_parser(model, version):
 
 VERSION_RULES: List[dict] = [
     {"name": "task_deprecated", "applies": lambda v: True, "check": _rule_task_deprecated},
+    {"name": "stage_configs_removed", "applies": lambda v: True, "check": _rule_stage_configs_removed},
     {"name": "unknown_tool_parser", "applies": lambda v: True, "check": _rule_unknown_tool_parser},
 ]
 
@@ -5495,17 +5513,16 @@ scrape_configs:
 """
 
 
-# Verified actual behaviour: Omni containers export vllm:omni_* metrics
-# exclusively (omni_num_requests_running, omni_num_requests_waiting,
-# omni_e2e_*). They have NO token counters and no kv_cache_usage_perc.
-# The standard metric names are identical between 0.20.x and 0.27, so no
-# change is needed there. Panels that should show both model classes are
-# written as `standard_name or omni_name`.
+# vLLM-Omni exports its own metric family with the prefix `vllm_omni:`
+# (vllm_omni/metrics/definitions.py, checked against 0.34): request gauges,
+# an end-to-end latency histogram in seconds (`..._s`), and no
+# kv_cache_usage_perc. Panels that should show both model classes are written
+# as `standard_name or omni_name`.
 # Single place to maintain the Omni names:
 OMNI_METRICS = {
-    "num_requests_running": "vllm:omni_num_requests_running",
-    "num_requests_waiting": "vllm:omni_num_requests_waiting",
-    "e2e_request_latency_seconds_bucket": "vllm:omni_e2e_request_latency_seconds_bucket",
+    "num_requests_running": "vllm_omni:num_requests_running",
+    "num_requests_waiting": "vllm_omni:num_requests_waiting",
+    "e2e_request_latency_seconds_bucket": "vllm_omni:e2e_request_latency_s_bucket",
 }
 
 
@@ -10795,7 +10812,7 @@ def create_app(config_mgr: ConfigManager, docker_mgr: DockerManager, cache_mgr: 
                 
                 with gr.Row():
                     add_quant = gr.Dropdown(
-                        choices=["auto", "fp8", "none", "awq", "gptq", "bitsandbytes"],
+                        choices=["auto", "fp8", "none", "awq", "gptq"],
                         value="auto",
                         label="Quantisierung",
                         info="auto = aus Modell-Config (empfohlen für bereits quantisierte Modelle wie *-FP8)"
